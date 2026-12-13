@@ -4,5 +4,8 @@ use the two CORNSEL.iff files to show the interface
 
 The goal is to train one or two players at changing joystick direction with precision.
 
-THe program will choose a random direction every random frames from a range of 2 to 50 and show it in the cornsel. The player should move and keep the joystick in that direction within 40 frames,  otherwise the training reset to center and chooses another direction. THe player must move and keep in the displayed direcition until another direction in randomized. Then he has to move on that. If a movment is correct, a pointer to score is increased, if the movement is not correct, another is substractred from a separate counter. Then a global counter is calculated, with point OK minus points KO as total.
+THe program will choose a random direction every random frames from a range of 2 to 50 and show it in the cornsel. 
+The player should move and keep the joystick in that direction within 40 frames,  otherwise the training reset to center and chooses another direction. 
+The player must move and keep in the displayed direcition until another direction in randomized. Then he has to move on that. If a movment is correct, a pointer to score is increased, if the movement is not correct, another is substractred from a separate counter. Then a global counter is calculated, with point OK minus points KO as total.
+The movement randomized should match what is normally performable with a joystick, so the 4 directions plus diagonals.
 
