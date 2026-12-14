@@ -16,8 +16,10 @@ W, H = 320, 256
 
 # The index order matters, the program relies on these:
 #  - grid cells: 8 blue and 9 yellow (one is the unlit colour of a team, the
-#    other its lit one), 12 = #BCA for the stick, 6 green and 5 pink for the
-#    OK and KO flashes. Cells are recoloured by flipping planes;
+#    other its lit one), 12 = #BCA for the stick. Cells are recoloured by
+#    flipping planes;
+#  - 13 and 14, two greys of the title bar, become #0F0 and #F00 for the OK
+#    and KO flashes from line FLASH_Y down, so the art can't use them there;
 #  - the counters are drawn over the dark green plates (colour 1) in a
 #    single plane: plane 1 gives 3 (white), plane 2 gives 5 (pink),
 #    plane 3 gives 9 (yellow).
@@ -28,6 +30,7 @@ CELL_X = (51, 213)      # top-left of the 3x3 grid, Team A and Team B
 CELL_Y = 115
 CELL_STEP = 16
 CELL_W = 15
+FLASH_Y = CELL_Y - 2     # the copper list changes colours 13 and 14 here
 # (column,row): stick UP, then clockwise, then centre
 CELL_ORDER = [(1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1), (0, 0), (1, 1)]
 
@@ -187,6 +190,12 @@ def main():
     for rgb, (n, i) in sorted(unmapped.items()):
         print(f"warning: colour #{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x} not in palette, "
               f"{n} pixels mapped to index {i} (${PALETTE[i]:03x})", file=sys.stderr)
+
+    for y in range(FLASH_Y, H):
+        for i in (13, 14):
+            if i in idx[y]:
+                raise Fail(f"{src}: grey #{PALETTE[i]:03x} at x {idx[y].index(i)}, line {y}: from line "
+                           f"{FLASH_Y} down this colour is used for the OK / KO flashes")
 
     planes = []
     for pl in range(4):
