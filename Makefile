@@ -19,8 +19,12 @@ $(BUILD)/pause: src/pause.s | $(BUILD)
 $(BUILD)/startup-sequence: Makefile | $(BUILD)
 	printf 'Type README.md\nPause\nko2training.exe\n' > $@
 
-$(BUILD)/ko2training.adf: $(BUILD)/ko2training.exe $(BUILD)/type $(BUILD)/pause $(BUILD)/startup-sequence README.md tools/mkadf.py
-	python3 tools/mkadf.py $@ --label KO2TRAINING $(BUILD)/ko2training.exe:ko2training.exe $(BUILD)/type:c/Type $(BUILD)/pause:c/Pause $(BUILD)/startup-sequence:s/startup-sequence README.md:README.md
+# The Amiga prints this copy at boot: same text, without the picture
+$(BUILD)/README.md: README.md Makefile | $(BUILD)
+	grep -v -E '^(<img|!\[)' README.md | cat -s > $@
+
+$(BUILD)/ko2training.adf: $(BUILD)/ko2training.exe $(BUILD)/type $(BUILD)/pause $(BUILD)/startup-sequence $(BUILD)/README.md tools/mkadf.py
+	python3 tools/mkadf.py $@ --label KO2TRAINING $(BUILD)/ko2training.exe:ko2training.exe $(BUILD)/type:c/Type $(BUILD)/pause:c/Pause $(BUILD)/startup-sequence:s/startup-sequence $(BUILD)/README.md:README.md
 	python3 tools/mkadf.py --check $@
 
 $(BUILD):

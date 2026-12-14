@@ -14,10 +14,10 @@ import zlib
 
 W, H = 320, 256
 
-# The index order matters:
-#  - the program lights a grid cell, or puts it out, by flipping plane 0
-#    only: 8 (blue) <-> 9 (yellow). Unlit is yellow for Team A, blue for B;
-#  - the cell where the stick is turns #BCA: 12 is 8 (blue) plus plane 2;
+# The index order matters, the program relies on these:
+#  - grid cells: 8 blue and 9 yellow (one is the unlit colour of a team, the
+#    other its lit one), 12 = #BCA for the stick, 6 green and 5 pink for the
+#    OK and KO flashes. Cells are recoloured by flipping planes;
 #  - the counters are drawn over the dark green plates (colour 1) in a
 #    single plane: plane 1 gives 3 (white), plane 2 gives 5 (pink),
 #    plane 3 gives 9 (yellow).

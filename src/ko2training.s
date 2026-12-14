@@ -6,7 +6,9 @@
 ; (Team A on joystick port 2, Team B on port 1, as in Kick Off 2) each light a
 ; 3x3 grid cell and the player must reach it, hold it, and move on to the next
 ; one. The whole game runs inside the level 3 (VERTB) interrupt, once per
-; frame per side; the main loop only waits for ESC.
+; frame per side; the main loop only waits for ESC. Each side plays rounds of
+; 120 seconds: fire starts one for that side, F1 / F6 stop and start those of
+; Team A / B.
 ;
 ; Assemble: see Makefile. background.raw, palette.i and cellmask.raw are made from
 ; gfx/background.png by tools/png2planes.py
@@ -56,7 +58,7 @@ CIAB_PRB		equ	$bfd100
 
 KEY_ESC		equ	$45
 KEY_F1		equ	$50
-KEY_F2		equ	$51
+KEY_F6		equ	$55
 
 ; --- rules (tune here) ---
 REACH_FRAMES	equ	40		; frames to reach a lit direction
@@ -64,15 +66,21 @@ HOLD_MIN		equ	2		; random pause / hold time, in frames
 HOLD_MAX		equ	50
 WRONG_FRAMES	equ	2		; frames in a row on a wrong direction = KO (1 = no tolerance)
 SCORE_MAX		equ	9999		; OK and KO stop here
+ROUND_SECS	equ	120		; length of a round, in seconds
+FLASH_FRAMES	equ	15		; how long a cell shows an OK or a KO
 
 CENTRE		equ	8		; direction 8 = stick centred
-ALL_CELLS		equ	$1ff		; a set of cells, bit = direction
 
 ST_CENTRE		equ	0
 ST_MOVE		equ	1
 ST_HOLD		equ	2
 
+RD_WAIT		equ	0		; stopped, fire starts the round
+RD_RUN		equ	1
+RD_OVER		equ	2		; time is up or stopped by key, only F1 / F6 start another one
+
 ; --- screen ---
+FPS		equ	50		; PAL frames in a second
 SCR_W		equ	40		; bytes per line
 PLSIZE		equ	SCR_W*256
 CELL_H		equ	15		; lines in a grid cell
@@ -82,6 +90,12 @@ NUM_H		equ	7		; lines in a digit
 GL_MINUS		equ	10		; glyph indexes after the digits
 GL_BLANK		equ	11
 
+COL_KO		equ	5		; pink, like the KO numbers
+COL_OK		equ	6		; green
+COL_BLUE		equ	8
+COL_YELLOW	equ	9
+COL_STICK		equ	12		; #BCA
+
 ; --- player structure ---
 pl_joy		equ	0		; .w JOYxDAT offset
 pl_fire1		equ	2		; .w CIA-A PRA bit, 0 = pressed
@@ -90,21 +104,27 @@ pl_grid		equ	6		; .w plane offset of the word holding the top-left cell
 pl_shift		equ	8		; .w x & 15 of the grid
 pl_numx		equ	10		; .w x of the first counter cell
 pl_masks		equ	12		; .l cell masks of this team
-pl_unlit		equ	16		; .w set of cells that are yellow when unlit
+pl_unlit		equ	16		; .w colour of an unlit cell (the lit one is the other)
 pl_state		equ	18		; .w ST_xxx
 pl_target		equ	20		; .w direction to reach, lit (8 = centre)
-pl_from		equ	22		; .w direction the movement started from
+pl_way		equ	22		; .w set of directions allowed on the way there
 pl_timer		equ	24		; .w frames left in this state
 pl_wrong		equ	26		; .w frames in a row on a wrong direction
 pl_clean		equ	28		; .w 1 = reaching the target scores an OK
 pl_ok		equ	30		; .w
 pl_ko		equ	32		; .w
-pl_dirty		equ	34		; .w counters need redrawing
+pl_dirty		equ	34		; .w numbers need redrawing
 pl_stick		equ	36		; .w direction of the stick in this frame
-pl_yellow		equ	38		; .w set of cells now yellow on screen
-pl_pale		equ	40		; .w set of cells now #BCA on screen
-pl_on		equ	42		; .w -1 = playing, 0 = switched off
-pl_SIZE		equ	44
+pl_last		equ	38		; .w last direction that was lit (8 = none yet)
+pl_round		equ	40		; .w RD_xxx
+pl_secs		equ	42		; .w seconds left in the round
+pl_tick		equ	44		; .w frames left in this second
+pl_fire		equ	46		; .w 1 = fire was down in the frame before
+pl_flash		equ	48		; .w frames left of the OK / KO flash
+pl_flcell		equ	50		; .w its cell
+pl_flcol		equ	52		; .w its colour
+pl_cells		equ	54		; 9 x .b colour of each cell as it is on screen now, + 1 pad byte
+pl_SIZE		equ	64
 
 	section	code,code
 
@@ -187,13 +207,11 @@ start:
 .mix:	bsr	random
 	dbf	d7,.mix
 
-	; screen content before display is enabled
+	; screen content before display is enabled: only the numbers, nothing is lit
 	lea	playerA,a5
-	bsr	resetplayer
-	bsr	show
+	bsr	numbers
 	lea	playerB,a5
-	bsr	resetplayer
-	bsr	show
+	bsr	numbers
 
 	move.l	vbrbase,a0
 	move.l	$6c(a0),oldvec
@@ -279,13 +297,19 @@ vblirq:
 	bsr	doplayer
 	lea	playerB,a5
 	bsr	doplayer
+	; the numbers are below the grids, so they can wait until both grids are done
+	lea	playerA,a5
+	bsr	numbers
+	lea	playerB,a5
+	bsr	numbers
 
 .out:	move.w	#$0070,INTREQ(a6)
 	move.w	#$0070,INTREQ(a6)
 	movem.l	(sp)+,d0-d7/a0-a6
 	rte
 
-; ESC quits, F1 / F2 switch Team A / Team B off and on
+; ESC quits, F1 / F6 stop and start the rounds of Team A / Team B (the same keys as
+; in Kick Off 2)
 keyboard:
 	move.b	CIAA_ICR,d0		; read clears flags
 	btst	#3,d0
@@ -306,11 +330,19 @@ keyboard:
 	move.w	#1,quitflag
 .f1:	lea	playerA,a5
 	cmp.b	#KEY_F1,d0
-	beq	switchplayer
+	beq.s	roundkey
 	lea	playerB,a5
-	cmp.b	#KEY_F2,d0
-	beq	switchplayer
+	cmp.b	#KEY_F6,d0
+	beq.s	roundkey
 .nokey:	rts
+
+; The first press stops a round that is running: its score and time stay on screen.
+; The next one starts a new round, as it does for any side that is not running
+roundkey:
+	cmp.w	#RD_RUN,pl_round(a5)
+	bne	newround
+	move.w	#RD_OVER,pl_round(a5)
+	rts
 
 ;------------------------------------------------------------------------------
 ; Random numbers (xorshift32). random and friends trash d0/d1 only.
@@ -354,13 +386,29 @@ rndhold:
 ; One side, one frame. a5 = player, a6 = CUSTOM.
 ;------------------------------------------------------------------------------
 doplayer:
-	tst.w	pl_on(a5)
-	beq	show			; switched off: stick and fire are ignored
 	bsr	readstick		; d0 = direction, d1 = fire
 	move.w	d0,pl_stick(a5)
+	move.w	pl_fire(a5),d2
+	move.w	d1,pl_fire(a5)
+	cmp.w	#RD_OVER,pl_round(a5)
+	beq	show			; the round is over: only F1 / F6 go on from here
 	tst.w	d1
-	beq.s	.run
-	bsr	resetplayer
+	beq.s	.nofire
+	tst.w	d2
+	bne.s	.nofire
+	bsr	newround		; fire has just been pressed
+	bra	show
+.nofire:
+	tst.w	pl_round(a5)
+	beq	show			; RD_WAIT
+
+	subq.w	#1,pl_tick(a5)		; the clock
+	bne.s	.run
+	move.w	#FPS,pl_tick(a5)
+	move.w	#1,pl_dirty(a5)
+	subq.w	#1,pl_secs(a5)
+	bne.s	.run
+	move.w	#RD_OVER,pl_round(a5)
 	bra	show
 
 .run:	move.w	pl_state(a5),d2
@@ -378,9 +426,6 @@ doplayer:
 	bra	show
 .c1:	subq.w	#1,pl_timer(a5)
 	bne	show
-	moveq	#8,d0
-	bsr	rndrange
-	moveq	#CENTRE,d1
 	bsr	newtarget
 	bra	show
 
@@ -396,10 +441,9 @@ doplayer:
 	bsr	rndhold
 	move.w	d0,pl_timer(a5)
 	bra	show
-.m2:	cmp.w	#CENTRE,d0
-	beq.s	.m3
-	cmp.w	pl_from(a5),d0
-	beq.s	.m3
+.m2:	move.w	pl_way(a5),d1
+	btst	d0,d1
+	bne.s	.m3
 	bsr	wrongdir
 	bra.s	.m4
 .m3:	clr.w	pl_wrong(a5)
@@ -409,26 +453,19 @@ doplayer:
 	bsr	gocentre
 	bra	show
 
-	; HOLD: stay on the target until the timer runs out
+	; HOLD: stay on the target until the timer runs out. Losing it is a KO, then
+	; back to centre for a different direction, as after a time out
 .hold:	cmp.w	pl_target(a5),d0
 	bne.s	.h2
 	clr.w	pl_wrong(a5)
 	subq.w	#1,pl_timer(a5)
 	bne	show
-	move.w	pl_target(a5),d2
-	moveq	#7,d0
-	bsr	rndrange
-	add.w	d2,d0
-	addq.w	#1,d0
-	and.w	#7,d0			; any direction but the old one
-	move.w	d2,d1
 	bsr	newtarget
 	bra	show
-.h2:	bsr	wrongdir
+.h2:	bsr	wrongdir		; adds the KO
 	cmp.w	#WRONG_FRAMES,pl_wrong(a5)
 	blo	show
-	move.w	#ST_MOVE,pl_state(a5)	; same target, fresh time
-	move.w	#REACH_FRAMES,pl_timer(a5)
+	bsr	gocentre
 	bra	show
 
 ;------------------------------------------------------------------------------
@@ -464,15 +501,43 @@ stickdir:	dc.b	8,4,3,2,0,8,8,1,7,8,8,8,6,5,8,8
 ;------------------------------------------------------------------------------
 ; State helpers (a5 = player)
 ;------------------------------------------------------------------------------
-; d0.w = target, d1.w = direction we start from
+; Light a random direction, never the same as the one before. That holds after a
+; time out and across rounds too, so nothing ever clears pl_last.
 newtarget:
+	moveq	#7,d0			; one of the other seven...
+	cmp.w	#CENTRE,pl_last(a5)
+	bne.s	.draw
+	moveq	#8,d0			; ...but any of the eight the very first time
+.draw:	bsr	rndrange
+	add.w	pl_last(a5),d0
+	addq.w	#1,d0
+	and.w	#7,d0
+	move.w	d0,pl_last(a5)
+	cmp.w	pl_flcell(a5),d0	; a flash must never hide a new direction
+	bne.s	.noflash
+	clr.w	pl_flash(a5)
+.noflash:
+	move.w	#1<<CENTRE,d2		; on the way there: always the centre
+	move.w	pl_target(a5),d1	; where we start from
+	cmp.w	#CENTRE,d1
+	beq.s	.way
+	move.w	d0,d3
+	sub.w	d1,d3
+	and.w	#7,d3			; clockwise steps to the new direction
+	move.b	onway(pc,d3.w),d2
+	rol.b	d1,d2			; count them from the old direction
+.way:	move.w	d2,pl_way(a5)
+
 	move.w	d0,pl_target(a5)
-	move.w	d1,pl_from(a5)
 	move.w	#REACH_FRAMES,pl_timer(a5)
 	clr.w	pl_wrong(a5)
 	move.w	#1,pl_clean(a5)
 	move.w	#ST_MOVE,pl_state(a5)
 	rts
+
+; Allowed on the way for 0 to 7 steps: the old direction (bit 0) and those between
+; the two, the shorter way round. Opposite directions (4) have none in between.
+onway:	dc.b	0,%00000001,%00000011,%00000111,%00000001,%11000001,%10000001,%00000001
 
 gocentre:
 	move.w	#CENTRE,pl_target(a5)
@@ -481,20 +546,19 @@ gocentre:
 	move.w	d0,pl_timer(a5)
 	rts
 
-resetplayer:
+; a new round from zero; the random pause is the one inside gocentre.
+; pl_last and pl_fire stay as they are
+newround:
+	move.w	#RD_RUN,pl_round(a5)
+	move.w	#ROUND_SECS,pl_secs(a5)
+	move.w	#FPS,pl_tick(a5)
 	clr.w	pl_ok(a5)
 	clr.w	pl_ko(a5)
 	clr.w	pl_wrong(a5)
 	clr.w	pl_clean(a5)
+	clr.w	pl_flash(a5)
 	move.w	#1,pl_dirty(a5)
 	bra.s	gocentre
-
-; off <-> on. The score is kept, a side switched on starts again from the centre
-switchplayer:
-	move.w	#1,pl_dirty(a5)		; hide the numbers or bring them back
-	not.w	pl_on(a5)
-	bne.s	gocentre
-	rts
 
 ; one wrong frame; the KO comes only on the frame that reaches the limit
 wrongdir:
@@ -504,7 +568,16 @@ wrongdir:
 	bra.s	addko
 .rts:	rts
 
+; d0.w = colour: the cell where the stick is shows it for a while
+flash:
+	move.w	d0,pl_flcol(a5)
+	move.w	pl_stick(a5),pl_flcell(a5)
+	move.w	#FLASH_FRAMES,pl_flash(a5)
+	rts
+
 addok:
+	moveq	#COL_OK,d0
+	bsr	flash
 	cmp.w	#SCORE_MAX,pl_ok(a5)
 	bhs.s	.max
 	addq.w	#1,pl_ok(a5)
@@ -512,6 +585,8 @@ addok:
 	rts
 
 addko:
+	moveq	#COL_KO,d0
+	bsr	flash
 	clr.w	pl_clean(a5)
 	cmp.w	#SCORE_MAX,pl_ko(a5)
 	bhs.s	.max
@@ -522,55 +597,67 @@ addko:
 ;------------------------------------------------------------------------------
 ; Screen
 ;------------------------------------------------------------------------------
-; Cell colours. The stick is #BCA (12) for both teams, centre included, even on
-; the cell to reach. That one is blue (8) for Team A and yellow (9) for Team B;
-; all the others are the opposite. So plane 0 tells yellow from blue, plane 2
-; turns blue into #BCA, and only the cells that change are flipped. A side that
-; is switched off has nothing lit.
+; Cell colours. Every cell is pl_unlit (yellow for Team A, blue for Team B),
+; except the lit direction, which is the other one of the two, and the stick,
+; which is #BCA (centre included). Only a lit direction stays lit with the stick
+; on it, to show that it has to be held until the next one. For OK / KO the cell
+; where the stick was takes green / pink for a few frames, over everything else.
+; A side that is not running has nothing lit. The wanted colours are built in
+; `wanted`, and only the planes where a cell's colour differs from what is on
+; screen are flipped.
 show:
-	moveq	#0,d5
+	lea	wanted+9,a4
 	move.w	pl_unlit(a5),d4
-	tst.w	pl_on(a5)
-	beq.s	.off
-	move.w	pl_stick(a5),d0
-	bset	d0,d5			; plane 2: the stick
+	moveq	#9-1,d0
+.fill:	move.b	d4,-(a4)		; a4 = wanted
+	dbf	d0,.fill
+	cmp.w	#RD_RUN,pl_round(a5)
+	bne.s	.draw
 	move.w	pl_target(a5),d1
-	bchg	d1,d4			; plane 0: the yellow cells...
-	bclr	d0,d4			; ...but never the stick
+	eor.b	#1,d4			; the lit colour
+	move.b	d4,0(a4,d1.w)
+	move.w	pl_stick(a5),d0
+	cmp.w	#CENTRE,d0
+	beq.s	.stick
+	cmp.w	d1,d0
+	beq.s	.flash			; on the lit direction
+.stick:	move.b	#COL_STICK,0(a4,d0.w)
+.flash:	tst.w	pl_flash(a5)
+	beq.s	.draw
+	subq.w	#1,pl_flash(a5)
+	move.w	pl_flcell(a5),d1
+	move.b	pl_flcol+1(a5),0(a4,d1.w)	; wins over all
 
-.off:	move.w	pl_yellow(a5),d0
-	eor.w	d4,d0			; cells that changed
-	move.w	d4,pl_yellow(a5)
-	lea	background,a2
-	bsr	flipcells
-	move.w	pl_pale(a5),d0
-	eor.w	d5,d0
-	move.w	d5,pl_pale(a5)
-	lea	background+PLSIZE*2,a2
-	bsr	flipcells
-
-	tst.w	pl_dirty(a5)
-	beq.s	.rts
-	clr.w	pl_dirty(a5)
-	bra	counters
-.rts:	rts
-
-; Flip the background of some cells in one plane, leaving the arrows alone.
-; d0.w = set of cells, a2 = plane. Keeps d4/d5.
-flipcells:
-	moveq	#CENTRE,d6
-.cell:	btst	d6,d0
+.draw:	moveq	#CENTRE,d6
+.cell:	move.b	0(a4,d6.w),d0
+	move.b	pl_cells(a5,d6.w),d5
+	cmp.b	d0,d5
 	beq.s	.next
+	move.b	d0,pl_cells(a5,d6.w)
+	eor.b	d0,d5			; bit = plane that differs
+	bsr	flipcell
+.next:	dbf	d6,.cell
+	rts
+
+; Flip the background of one cell in the planes whose bit is set, leaving the
+; arrows alone. d6.w = cell, d5.b = planes. Keeps d5/d6/a4/a5/a6.
+flipcell:
 	move.w	d6,d1
 	add.w	d1,d1
 	lea	celloffs(pc),a0
-	move.l	a2,a1
-	adda.w	pl_grid(a5),a1
-	adda.w	0(a0,d1.w),a1
+	move.w	0(a0,d1.w),d4
+	add.w	pl_grid(a5),d4
+	lea	background,a2
+	adda.w	d4,a2			; the cell in plane 0
 	mulu	#CELL_H,d1		; d1 was already a word offset
-	move.l	pl_masks(a5),a0
-	add.l	d1,a0
+	move.l	pl_masks(a5),a3
+	add.l	d1,a3
 	move.w	pl_shift(a5),d2
+	moveq	#0,d7
+.plane:	btst	d7,d5
+	beq.s	.nextp
+	move.l	a3,a0
+	move.l	a2,a1
 	moveq	#CELL_H-1,d3
 .line:	moveq	#0,d1
 	move.w	(a0)+,d1
@@ -579,21 +666,32 @@ flipcells:
 	eor.l	d1,(a1)
 	lea	SCR_W(a1),a1
 	dbf	d3,.line
-.next:	dbf	d6,.cell
+.nextp:	lea	PLSIZE(a2),a2
+	addq.w	#1,d7
+	cmp.w	#4,d7
+	bne.s	.plane
 	rts
 
 ; The counter plates are dark green (colour 1): a pixel set in plane 1 gives
 ; white, in plane 2 pink, in plane 3 yellow, so each counter lives in one plane.
-counters:
+numbers:
+	tst.w	pl_dirty(a5)
+	beq.s	.rts
+	clr.w	pl_dirty(a5)
+	move.w	pl_secs(a5),d0
+	move.l	#PLSIZE+194*SCR_W,d1
+	bsr	drawnum
 	move.w	pl_ok(a5),d0
-	move.l	#PLSIZE+198*SCR_W,d1
+	move.l	#PLSIZE+205*SCR_W,d1
 	bsr	drawnum
 	move.w	pl_ko(a5),d0
-	move.l	#PLSIZE*2+209*SCR_W,d1
+	move.l	#PLSIZE*2+216*SCR_W,d1
 	bsr	drawnum
 	move.w	pl_ok(a5),d0
 	sub.w	pl_ko(a5),d0
-	move.l	#PLSIZE*3+220*SCR_W,d1
+	move.l	#PLSIZE*3+227*SCR_W,d1
+	bra.s	drawnum
+.rts:	rts
 
 ; d0.w = signed value, d1.l = offset of the first line from the background
 drawnum:
@@ -606,8 +704,6 @@ drawnum:
 	moveq	#NUM_CELLS-1,d2
 .blank:	move.b	#GL_BLANK,-(a0)
 	dbf	d2,.blank
-	tst.w	pl_on(a5)
-	beq.s	.nosign			; switched off: blanks only
 	addq.l	#NUM_CELLS,a0
 	and.l	#$ffff,d0		; clean dividend
 .dig:	divu	#10,d0
@@ -697,18 +793,22 @@ playerA:
 	dc.w	JOY1DAT,7,14
 	dc.w	115*SCR_W+(51>>4)*2,51&15,76
 	dc.l	cellmasks
-	dc.w	ALL_CELLS
-	dc.w	ST_CENTRE,CENTRE,CENTRE,0,0,0,0,0,0
-	dc.w	CENTRE,ALL_CELLS,0		; stick, then the cells as drawn in the art
-	dc.w	-1
+	dc.w	COL_YELLOW
+	dc.w	ST_CENTRE,CENTRE,0,0,0,0,0,0,1
+	dc.w	CENTRE			; stick
+	dc.w	CENTRE,RD_WAIT,ROUND_SECS,FPS,1,0,CENTRE,0
+	dcb.b	9,COL_YELLOW		; the cells as drawn in the art
+	dc.b	0
 playerB:
 	dc.w	JOY0DAT,6,10
 	dc.w	115*SCR_W+(213>>4)*2,213&15,238
 	dc.l	cellmasks+9*CELL_H*2
-	dc.w	0
-	dc.w	ST_CENTRE,CENTRE,CENTRE,0,0,0,0,0,0
-	dc.w	CENTRE,0,0
-	dc.w	-1
+	dc.w	COL_BLUE
+	dc.w	ST_CENTRE,CENTRE,0,0,0,0,0,0,1
+	dc.w	CENTRE
+	dc.w	CENTRE,RD_WAIT,ROUND_SECS,FPS,1,0,CENTRE,0
+	dcb.b	9,COL_BLUE
+	dc.b	0
 
 seed:		dc.l	1
 execbase:		dc.l	0
@@ -720,6 +820,7 @@ olddma:		dc.w	0
 oldint:		dc.w	0
 quitflag:		dc.w	0
 numbuf:		ds.b	NUM_CELLS+1
+wanted:		ds.b	9+1
 	even
 
 ;------------------------------------------------------------------------------
