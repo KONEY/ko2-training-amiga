@@ -10,8 +10,8 @@
 ; 180 moves: fire starts one for that side, F1 / F6 stop and start those of
 ; Team A / B.
 ;
-; Assemble: see Makefile. background.raw, palette.i and cellmask.raw are made from
-; gfx/background.png by tools/png2planes.py
+; Assemble: see Makefile. background.raw, palette.i, palette2.i and cellmask.raw are
+; made from gfx/background.png by tools/png2planes.py
 ;==============================================================================
 
 ; --- exec ---
@@ -92,7 +92,7 @@ GL_BLANK		equ	11
 
 COL_BLUE		equ	8
 COL_YELLOW	equ	9
-COL_STICK		equ	12		; #BCA
+COL_STICK		equ	12		; #CDA
 COL_OK		equ	13		; #0F0 and #F00 from the grids down, see the copper list
 COL_KO		equ	14
 
@@ -617,7 +617,7 @@ addko:
 ; Screen
 ;------------------------------------------------------------------------------
 ; Cell colours. Every cell is pl_unlit (yellow for Team A, blue for Team B), except
-; the lit one, which is the other one of the two, and the stick, which is #BCA. The
+; the lit one, which is the other one of the two, and the stick, which is #CDA. The
 ; lit one stays lit with the stick on it, to show that it has to be held until the
 ; next one. For OK / KO the cell where the stick was takes #0F0 / #F00 for a few
 ; frames, over everything else. In the pause before the first one only the stick
@@ -691,28 +691,37 @@ flipcell:
 	bne.s	.plane
 	rts
 
-; The counter plates are dark green (colour 1): a pixel set in plane 1 gives
-; white, in plane 2 pink, in plane 3 yellow, so each counter lives in one plane.
+; The counter plates are dark green (colour 1). Setting a pixel in plane 1 gives white,
+; in plane 2 pink, in plane 3 yellow; clearing it in plane 0 gives black. MOVES is pink,
+; OK white, KO black and TOTAL yellow for Team A; for Team B it is blue, which is yellow
+; with plane 0 cleared as well.
 numbers:
 	tst.w	pl_dirty(a5)
 	beq.s	.rts
 	clr.w	pl_dirty(a5)
+	sub.l	a4,a4			; set pixels
 	move.w	pl_moves(a5),d0
-	move.l	#PLSIZE+194*SCR_W,d1
-	bsr	drawnum
+	move.l	#PLSIZE*2+194*SCR_W,d1
+	bsr.s	drawnum
 	move.w	pl_ok(a5),d0
 	move.l	#PLSIZE+205*SCR_W,d1
-	bsr	drawnum
-	move.w	pl_ko(a5),d0
-	move.l	#PLSIZE*2+216*SCR_W,d1
-	bsr	drawnum
-	move.w	pl_ok(a5),d0
-	sub.w	pl_ko(a5),d0
+	bsr.s	drawnum
 	move.l	#PLSIZE*3+227*SCR_W,d1
+	bsr.s	.total
+	move.w	#-1,a4			; clear pixels (it is a long -1)
+	move.w	pl_ko(a5),d0
+	move.l	#216*SCR_W,d1
+	bsr.s	drawnum
+	cmp.w	#COL_BLUE,pl_unlit(a5)
+	bne.s	.rts
+	move.l	#227*SCR_W,d1
+.total:	move.w	pl_ok(a5),d0
+	sub.w	pl_ko(a5),d0
 	bra.s	drawnum
 .rts:	rts
 
-; d0.w = signed value, d1.l = offset of the first line from the background
+; d0.w = signed value, d1.l = offset of the first line from the background, a4 = 0 to set
+; the pixels of the digits and clear those around them, -1 for the opposite
 drawnum:
 	moveq	#0,d3
 	tst.w	d0
@@ -754,12 +763,15 @@ drawnum:
 	adda.w	d0,a3
 	move.l	#$fe000000,d6		; 7 pixel cell
 	lsr.l	d5,d6
+	move.l	a4,d1
+	and.l	d6,d1
 	not.l	d6
 	moveq	#NUM_H-1,d7
 .row:	moveq	#0,d0
 	move.b	(a3)+,d0
 	ror.l	#8,d0
 	lsr.l	d5,d0
+	eor.l	d1,d0
 	and.l	d6,(a2)
 	or.l	d0,(a2)
 	lea	SCR_W(a2),a2
@@ -863,11 +875,10 @@ cop_bpl:
 	dc.w	$00e4,$0000,$00e6,$0000
 	dc.w	$00e8,$0000,$00ea,$0000
 	dc.w	$00ec,$0000,$00ee,$0000
-	; All 16 colours are taken, but two greys are only used in the title bar: from just
-	; above the grids they become the colours of the OK and KO flashes
+	; 16 colours are not enough for the whole screen: from just above the grids some change,
+	; among them those of the OK and KO flashes
 	dc.w	(($2c+GRID_Y-2)<<8)|7,$fffe
-	dc.w	$0180+2*COL_OK,$00f0
-	dc.w	$0180+2*COL_KO,$0f00
+	include	"palette2.i"
 	dc.w	$ffff,$fffe
 
 ;------------------------------------------------------------------------------

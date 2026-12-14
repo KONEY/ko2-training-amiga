@@ -5,6 +5,7 @@ Usage: png2planes.py gfx/background.png OUTDIR
 Writes in OUTDIR:
   background.raw  4 non-interleaved bitplanes, 40 bytes x 256 lines each
   palette.i       16 copper MOVEs (colour registers $0180..$019e)
+  palette2.i      copper MOVEs for the colours that change at line SPLIT_Y
   cellmask.raw    540 bytes: per team (A, B), per cell (9), 15 words (lines)
 """
 import os
@@ -16,21 +17,22 @@ W, H = 320, 256
 
 # The index order matters, the program relies on these:
 #  - grid cells: 8 blue and 9 yellow (one is the unlit colour of a team, the
-#    other its lit one), 12 = #BCA for the stick. Cells are recoloured by
-#    flipping planes;
-#  - 13 and 14, two greys of the title bar, become #0F0 and #F00 for the OK
-#    and KO flashes from line FLASH_Y down, so the art can't use them there;
-#  - the counters are drawn over the dark green plates (colour 1) in a
-#    single plane: plane 1 gives 3 (white), plane 2 gives 5 (pink),
-#    plane 3 gives 9 (yellow).
-PALETTE = [0x000, 0x060, 0x390, 0xeee, 0x080, 0xe88, 0x0a0, 0xfff,
-           0x009, 0xff0, 0x6a1, 0x6b1, 0xbca, 0x889, 0x778, 0x0be]
+#    other its lit one), 12 = #CDA for the stick, 13 = #0F0 and 14 = #F00 for
+#    the OK and KO flashes. Cells are recoloured by flipping planes;
+#  - the counters are drawn over the dark green plates (colour 1): setting
+#    plane 1 gives 3 (white), plane 2 gives 5 (pink), plane 3 gives 9 (yellow),
+#    clearing plane 0 gives 0 (black), both of the last two give 8 (blue).
+# 16 colours are not enough for the whole screen, so from line SPLIT_Y down the
+# copper changes some of them.
+PALETTE = [0x000, 0x060, 0x390, 0xeee, 0x080, 0xe88, 0x0a0, 0xccc,
+           0x009, 0xff0, 0xaaa, 0x6b1, 0xcda, 0x778, 0x0be, 0x889]
+PALETTE2 = {7: 0xfff, 10: 0x6a1, 13: 0x0f0, 14: 0xf00}
 
 CELL_X = (51, 213)      # top-left of the 3x3 grid, Team A and Team B
 CELL_Y = 115
 CELL_STEP = 16
 CELL_W = 15
-FLASH_Y = CELL_Y - 2     # the copper list changes colours 13 and 14 here
+SPLIT_Y = CELL_Y - 2     # the copper list changes to PALETTE2 here
 # (column,row): stick UP, then clockwise, then centre
 CELL_ORDER = [(1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1), (0, 0), (1, 1)]
 
@@ -164,38 +166,36 @@ def main():
     src, outdir = sys.argv[1:]
     w, h, rows = read_png(src)
 
-    lookup = {}
-    for i, c in enumerate(PALETTE):
-        lookup[c] = i
-    tab8 = [(((c >> 8) & 15) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17) for c in PALETTE]
+    lower = [PALETTE2.get(i, c) for i, c in enumerate(PALETTE)]
 
-    cache = {}
-    unmapped = {}   # rgb -> [count, index]
+    def indexes(y0, y1, palette):
+        """Colour indexes of some lines; warns about colours not in their palette"""
+        lookup = {c: i for i, c in enumerate(palette)}
+        tab8 = [(((c >> 8) & 15) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17) for c in palette]
+        cache = {}
+        unmapped = {}   # rgb -> [count, index]
 
-    def index_of(rgb):
-        i = cache.get(rgb)
-        if i is None:
-            r, g, b = ((v + 8) // 17 for v in rgb)
-            i = lookup.get((r << 8) | (g << 4) | b)
+        def index_of(rgb):
+            i = cache.get(rgb)
             if i is None:
-                i = min(range(16), key=lambda k: sum((rgb[j] - tab8[k][j]) ** 2
-                                                     for j in range(3)))
-                unmapped[rgb] = [0, i]
-            cache[rgb] = i
-        if rgb in unmapped:
-            unmapped[rgb][0] += 1
-        return i
+                r, g, b = ((v + 8) // 17 for v in rgb)
+                i = lookup.get((r << 8) | (g << 4) | b)
+                if i is None:
+                    i = min(range(16), key=lambda k: sum((rgb[j] - tab8[k][j]) ** 2
+                                                         for j in range(3)))
+                    unmapped[rgb] = [0, i]
+                cache[rgb] = i
+            if rgb in unmapped:
+                unmapped[rgb][0] += 1
+            return i
 
-    idx = [[index_of(rgb) for rgb in row] for row in rows]
-    for rgb, (n, i) in sorted(unmapped.items()):
-        print(f"warning: colour #{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x} not in palette, "
-              f"{n} pixels mapped to index {i} (${PALETTE[i]:03x})", file=sys.stderr)
+        out = [[index_of(rgb) for rgb in row] for row in rows[y0:y1]]
+        for rgb, (n, i) in sorted(unmapped.items()):
+            print(f"warning: colour #{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x} not in the palette of lines "
+                  f"{y0}-{y1 - 1}, {n} pixels mapped to index {i} (${palette[i]:03x})", file=sys.stderr)
+        return out
 
-    for y in range(FLASH_Y, H):
-        for i in (13, 14):
-            if i in idx[y]:
-                raise Fail(f"{src}: grey #{PALETTE[i]:03x} at x {idx[y].index(i)}, line {y}: from line "
-                           f"{FLASH_Y} down this colour is used for the OK / KO flashes")
+    idx = indexes(0, SPLIT_Y, PALETTE) + indexes(SPLIT_Y, H, lower)
 
     planes = []
     for pl in range(4):
@@ -220,14 +220,17 @@ def main():
                         word |= 0x8000 >> k
                 mask += struct.pack(">H", word)
 
-    pal = "".join(f"\tdc.w\t${0x180 + 2 * i:04x},${c:04x}\n" for i, c in enumerate(PALETTE))
+    def moves(colours):
+        return "".join(f"\tdc.w\t${0x180 + 2 * i:04x},${c:04x}\n" for i, c in colours)
 
     try:
         os.makedirs(outdir, exist_ok=True)
         with open(os.path.join(outdir, "background.raw"), "wb") as f:
             f.write(b"".join(planes))
         with open(os.path.join(outdir, "palette.i"), "w") as f:
-            f.write(pal)
+            f.write(moves(enumerate(PALETTE)))
+        with open(os.path.join(outdir, "palette2.i"), "w") as f:
+            f.write(moves(sorted(PALETTE2.items())))
         with open(os.path.join(outdir, "cellmask.raw"), "wb") as f:
             f.write(mask)
     except OSError as e:

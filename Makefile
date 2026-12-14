@@ -1,9 +1,9 @@
 VASM  ?= vasmm68k_mot
 BUILD := build
 
-all: $(BUILD)/ko2training.adf
+all: $(BUILD)/ko2training.adf KO2_training_x2.png
 
-# One run produces background.raw, palette.i and cellmask.raw
+# One run produces background.raw, palette.i, palette2.i and cellmask.raw
 $(BUILD)/background.raw: gfx/background.png tools/png2planes.py | $(BUILD)
 	python3 tools/png2planes.py gfx/background.png $(BUILD)
 
@@ -26,6 +26,10 @@ $(BUILD)/README.md: README.md Makefile | $(BUILD)
 $(BUILD)/ko2training.adf: $(BUILD)/ko2training.exe $(BUILD)/type $(BUILD)/pause $(BUILD)/startup-sequence $(BUILD)/README.md tools/mkadf.py
 	python3 tools/mkadf.py $@ --label KO2TRAINING $(BUILD)/ko2training.exe:ko2training.exe $(BUILD)/type:c/Type $(BUILD)/pause:c/Pause $(BUILD)/startup-sequence:s/startup-sequence $(BUILD)/README.md:README.md
 	python3 tools/mkadf.py --check $@
+
+# The mockup at double size, for README.md
+KO2_training_x2.png: KO2_training.png tools/png2x.py tools/png2planes.py
+	python3 tools/png2x.py $< $@
 
 $(BUILD):
 	mkdir -p $@
