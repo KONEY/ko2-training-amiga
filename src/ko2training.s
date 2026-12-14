@@ -7,7 +7,7 @@
 ; 3x3 grid cell and the player must reach it, hold it, and move on to the next
 ; one. The whole game runs inside the level 3 (VERTB) interrupt, once per
 ; frame per side; the main loop only waits for ESC. Each side plays rounds of
-; 120 seconds: fire starts one for that side, F1 / F6 stop and start those of
+; 180 moves: fire starts one for that side, F1 / F6 stop and start those of
 ; Team A / B.
 ;
 ; Assemble: see Makefile. background.raw, palette.i and cellmask.raw are made from
@@ -66,7 +66,7 @@ HOLD_MIN		equ	2		; random hold time, and pause before the first one, in frames
 HOLD_MAX		equ	50
 WRONG_FRAMES	equ	2		; frames in a row on a wrong direction = KO (1 = no tolerance)
 SCORE_MAX		equ	9999		; OK and KO stop here
-ROUND_SECS	equ	120		; length of a round, in seconds
+ROUND_MOVES	equ	180		; length of a round: how many times a cell lights up
 FLASH_FRAMES	equ	15		; how long a cell shows an OK or a KO
 
 CENTRE		equ	8		; direction 8 = stick centred
@@ -77,10 +77,9 @@ ST_HOLD		equ	2
 
 RD_WAIT		equ	0		; stopped, fire starts the round
 RD_RUN		equ	1
-RD_OVER		equ	2		; time is up or stopped by key, only F1 / F6 start another one
+RD_OVER		equ	2		; all moves done or stopped by key, only F1 / F6 start another one
 
 ; --- screen ---
-FPS		equ	50		; PAL frames in a second
 SCR_W		equ	40		; bytes per line
 PLSIZE		equ	SCR_W*256
 GRID_Y		equ	115		; first line of the grid cells
@@ -111,21 +110,20 @@ pl_target		equ	20		; .w position to reach, lit (8 = centre)
 pl_way		equ	22		; .w set of positions allowed on the way there
 pl_timer		equ	24		; .w frames left in this state
 pl_wrong		equ	26		; .w frames in a row in a wrong position
-pl_clean		equ	28		; .w 1 = reaching the target scores an OK
+pl_clean		equ	28		; .w 1 = nothing scored yet on this move, 0 = OK scored, -1 = KO scored
 pl_ok		equ	30		; .w
 pl_ko		equ	32		; .w
 pl_dirty		equ	34		; .w numbers need redrawing
 pl_stick		equ	36		; .w direction of the stick in this frame
 pl_last		equ	38		; .w the last one that was lit (at first the centre)
 pl_round		equ	40		; .w RD_xxx
-pl_secs		equ	42		; .w seconds left in the round
-pl_tick		equ	44		; .w frames left in this second
-pl_fire		equ	46		; .w 1 = fire was down in the frame before
-pl_flash		equ	48		; .w frames left of the OK / KO flash
-pl_flcell		equ	50		; .w its cell
-pl_flcol		equ	52		; .w its colour
-pl_cells		equ	54		; 9 x .b colour of each cell as it is on screen now, + 1 pad byte
-pl_SIZE		equ	64
+pl_moves		equ	42		; .w moves still to come in the round, without the one now lit
+pl_fire		equ	44		; .w 1 = fire was down in the frame before
+pl_flash		equ	46		; .w frames left of the OK / KO flash
+pl_flcell		equ	48		; .w its cell
+pl_flcol		equ	50		; .w its colour
+pl_cells		equ	52		; 9 x .b colour of each cell as it is on screen now, + 1 pad byte
+pl_SIZE		equ	62
 
 	section	code,code
 
@@ -337,7 +335,7 @@ keyboard:
 	beq.s	roundkey
 .nokey:	rts
 
-; The first press stops a round that is running: its score and time stay on screen.
+; The first press stops a round that is running: its score and moves stay on screen.
 ; The next one starts a new round, as it does for any side that is not running
 roundkey:
 	cmp.w	#RD_RUN,pl_round(a5)
@@ -403,16 +401,7 @@ doplayer:
 	tst.w	pl_round(a5)
 	beq	show			; RD_WAIT
 
-	subq.w	#1,pl_tick(a5)		; the clock
-	bne.s	.run
-	move.w	#FPS,pl_tick(a5)
-	move.w	#1,pl_dirty(a5)
-	subq.w	#1,pl_secs(a5)
-	bne.s	.run
-	move.w	#RD_OVER,pl_round(a5)
-	bra	show
-
-.run:	move.w	pl_state(a5),d2
+	move.w	pl_state(a5),d2
 	beq.s	.pause
 	subq.w	#ST_MOVE,d2
 	beq.s	.move
@@ -421,15 +410,24 @@ doplayer:
 	; PAUSE: a random wait before the first one of a round, wherever the stick is
 .pause:	subq.w	#1,pl_timer(a5)
 	bne	show
-.next:	bsr	newtarget
+
+	; The next one lights up and takes one move. When there are none left the round is
+	; over
+.next:	tst.w	pl_moves(a5)
+	beq.s	.over
+	subq.w	#1,pl_moves(a5)
+	move.w	#1,pl_dirty(a5)
+	bsr	newtarget
+	bra	show
+.over:	move.w	#RD_OVER,pl_round(a5)
 	bra	show
 
-	; MOVE: reach the lit cell before the time is up. Being too slow is a KO, and
-	; the next one lights up at once
+	; MOVE: reach the lit cell before the time is up. After a KO it stays lit, and
+	; nothing else counts, until it is reached: that scores nothing
 .move:	cmp.w	pl_target(a5),d0
 	bne.s	.m2
 	tst.w	pl_clean(a5)
-	beq.s	.m1
+	ble.s	.m1
 	clr.w	pl_clean(a5)
 	bsr	addok
 .m1:	clr.w	pl_wrong(a5)
@@ -437,7 +435,9 @@ doplayer:
 	bsr	rndhold
 	move.w	d0,pl_timer(a5)
 	bra	show
-.m2:	move.w	pl_way(a5),d1
+.m2:	tst.w	pl_clean(a5)
+	bmi	show
+	move.w	pl_way(a5),d1
 	btst	d0,d1
 	bne.s	.m3
 	bsr	wrongdir
@@ -445,21 +445,22 @@ doplayer:
 .m3:	clr.w	pl_wrong(a5)
 .m4:	subq.w	#1,pl_timer(a5)
 	bne	show
-	bsr	addko
-	bra.s	.next
+	bsr	addko			; too slow
+	bra	show
 
-	; HOLD: stay on it until the timer runs out. Losing it is a KO, and the next
-	; one lights up at once
+	; HOLD: stay on it until the timer runs out, then the next one comes. Losing it is
+	; a KO (only one per move), and it has to be reached again
 .hold:	cmp.w	pl_target(a5),d0
 	bne.s	.h2
 	clr.w	pl_wrong(a5)
 	subq.w	#1,pl_timer(a5)
 	bne	show
-	bra.s	.next
+	bra	.next
 .h2:	bsr	wrongdir		; adds the KO
-	cmp.w	#WRONG_FRAMES,pl_wrong(a5)
-	blo	show
-	bra.s	.next
+	tst.w	pl_clean(a5)
+	bpl	show
+	move.w	#ST_MOVE,pl_state(a5)
+	bra	show
 
 ;------------------------------------------------------------------------------
 ; -> d0.w = direction 0-8, d1.w = 1 if a fire button is down
@@ -495,24 +496,19 @@ stickdir:	dc.b	8,4,3,2,0,8,8,1,7,8,8,8,6,5,8,8
 ; State helpers (a5 = player)
 ;------------------------------------------------------------------------------
 ; Light a random position, centre included. Never the one that was lit before, not
-; even across rounds (nothing clears pl_last), nor the one where the stick is. After a
-; KO the stick may still be on its way to the old one: then nothing that it may pass
-; either, or it would be an OK by chance and a KO as soon as the stick moves on
+; even across rounds (nothing clears pl_last), nor the one where the stick is. In a
+; round these are the same one, pl_target too, because it has just been held; before
+; the first one pl_target is the centre, which so never comes first
 newtarget:
 	moveq	#0,d2			; d2 = set of those that can't come
 	move.w	pl_last(a5),d0
 	bset	d0,d2
 	move.w	pl_stick(a5),d1
 	bset	d1,d2
-	move.w	pl_target(a5),d0	; the old one
-	cmp.w	d0,d1
-	beq.s	.count
-	bset	#CENTRE,d2
-	bsr.s	addway
-	exg	d0,d1			; both ways: from the centre to a diagonal addway has
-	bsr.s	addway			; nothing to add, but the stick may pass its halves
+	move.w	pl_target(a5),d0
+	bset	d0,d2
 
-.count:	moveq	#9,d0			; how many can?
+	moveq	#9,d0			; how many can?
 	moveq	#9-1,d3
 .each:	btst	d3,d2
 	beq.s	.can
@@ -530,42 +526,31 @@ newtarget:
 	bne.s	.noflash
 	clr.w	pl_flash(a5)
 .noflash:
-	; Allowed on the way: the centre, and what lies between any two of the stick, the
-	; old one and the new one (the first two are the same, unless that was a KO)
+	; Allowed on the way: the centre, the position where the stick is now and those
+	; between it and the new one. From the centre there is nothing to add
+	move.w	d3,pl_target(a5)
 	move.w	#1<<CENTRE,d2
 	move.w	pl_stick(a5),d1
-	move.w	pl_target(a5),d0
-	bsr.s	addway			; stick - old
-	move.w	pl_last(a5),d0
-	bsr.s	addway			; stick - new
-	move.w	pl_target(a5),d1
-	bsr.s	addway			; old - new
-	move.w	d2,pl_way(a5)
+	cmp.w	#CENTRE,d1
+	beq.s	.way
+	moveq	#1,d0
+	and.w	d1,d0
+	addq.w	#8,d0			; to the centre: 8 = from a straight one, 9 = from a diagonal
+	cmp.w	#CENTRE,d3
+	beq.s	.set
+	move.w	d3,d0
+	sub.w	d1,d0
+	and.w	#7,d0			; clockwise steps to the new direction
+.set:	move.b	onway(pc,d0.w),d0
+	rol.b	d1,d0			; count them from the old direction
+	or.b	d0,d2
+.way:	move.w	d2,pl_way(a5)
 
-	move.w	d0,pl_target(a5)
 	move.w	#REACH_FRAMES,pl_timer(a5)
 	clr.w	pl_wrong(a5)
 	move.w	#1,pl_clean(a5)
 	move.w	#ST_MOVE,pl_state(a5)
 	rts
-
-; Add to the set d2 what is allowed when moving from position d1 to d0: d1 itself
-; and those between the two. From the centre there is nothing to add. Trashes d3
-addway:
-	cmp.w	#CENTRE,d1
-	beq.s	.rts
-	moveq	#1,d3
-	and.w	d1,d3
-	addq.w	#8,d3			; to the centre: 8 = from a straight one, 9 = from a diagonal
-	cmp.w	#CENTRE,d0
-	beq.s	.way
-	move.w	d0,d3
-	sub.w	d1,d3
-	and.w	#7,d3			; clockwise steps to the new direction
-.way:	move.b	onway(pc,d3.w),d3
-	rol.b	d1,d3			; count them from the old direction
-	or.b	d3,d2
-.rts:	rts
 
 ; Allowed on the way for 0 to 7 steps: the old direction (bit 0) and those between
 ; the two, the shorter way round. Opposite directions (4) have none in between.
@@ -578,8 +563,7 @@ onway:	dc.b	0,%00000001,%00000011,%00000111,%00000001,%11000001,%10000001,%00000
 ; pl_fire stay as they are
 newround:
 	move.w	#RD_RUN,pl_round(a5)
-	move.w	#ROUND_SECS,pl_secs(a5)
-	move.w	#FPS,pl_tick(a5)
+	move.w	#ROUND_MOVES,pl_moves(a5)
 	clr.w	pl_ok(a5)
 	clr.w	pl_ko(a5)
 	clr.w	pl_wrong(a5)
@@ -616,15 +600,18 @@ addok:
 .max:	move.w	#1,pl_dirty(a5)
 	rts
 
+; only the first KO of a move counts
 addko:
+	tst.w	pl_clean(a5)
+	bmi.s	.rts
 	moveq	#COL_KO,d0
 	bsr	flash
-	clr.w	pl_clean(a5)
+	move.w	#-1,pl_clean(a5)
 	cmp.w	#SCORE_MAX,pl_ko(a5)
 	bhs.s	.max
 	addq.w	#1,pl_ko(a5)
 .max:	move.w	#1,pl_dirty(a5)
-	rts
+.rts:	rts
 
 ;------------------------------------------------------------------------------
 ; Screen
@@ -633,10 +620,10 @@ addko:
 ; the lit one, which is the other one of the two, and the stick, which is #BCA. The
 ; lit one stays lit with the stick on it, to show that it has to be held until the
 ; next one. For OK / KO the cell where the stick was takes #0F0 / #F00 for a few
-; frames, over everything else. A side that is not running has nothing lit, and in
-; the pause before the first one only the stick shows. The wanted colours are built
-; in `wanted`, and only the planes where a cell's colour differs from what is on
-; screen are flipped.
+; frames, over everything else. In the pause before the first one only the stick
+; shows. A side that is not running has nothing lit, but a flash still goes on to its
+; end, also the one of the last move. The wanted colours are built in `wanted`,
+; and only the planes where a cell's colour differs from what is on screen are flipped.
 show:
 	lea	wanted+9,a4
 	move.w	pl_unlit(a5),d4
@@ -644,7 +631,7 @@ show:
 .fill:	move.b	d4,-(a4)		; a4 = wanted
 	dbf	d0,.fill
 	cmp.w	#RD_RUN,pl_round(a5)
-	bne.s	.draw
+	bne.s	.flash
 	move.w	pl_stick(a5),d0
 	tst.w	pl_state(a5)
 	beq.s	.stick			; ST_PAUSE
@@ -710,7 +697,7 @@ numbers:
 	tst.w	pl_dirty(a5)
 	beq.s	.rts
 	clr.w	pl_dirty(a5)
-	move.w	pl_secs(a5),d0
+	move.w	pl_moves(a5),d0
 	move.l	#PLSIZE+194*SCR_W,d1
 	bsr	drawnum
 	move.w	pl_ok(a5),d0
@@ -828,7 +815,7 @@ playerA:
 	dc.w	COL_YELLOW
 	dc.w	ST_PAUSE,CENTRE,0,0,0,0,0,0,1
 	dc.w	CENTRE			; stick
-	dc.w	CENTRE,RD_WAIT,ROUND_SECS,FPS,1,0,CENTRE,0
+	dc.w	CENTRE,RD_WAIT,ROUND_MOVES,1,0,CENTRE,0
 	dcb.b	9,COL_YELLOW		; the cells as drawn in the art
 	dc.b	0
 playerB:
@@ -838,7 +825,7 @@ playerB:
 	dc.w	COL_BLUE
 	dc.w	ST_PAUSE,CENTRE,0,0,0,0,0,0,1
 	dc.w	CENTRE
-	dc.w	CENTRE,RD_WAIT,ROUND_SECS,FPS,1,0,CENTRE,0
+	dc.w	CENTRE,RD_WAIT,ROUND_MOVES,1,0,CENTRE,0
 	dcb.b	9,COL_BLUE
 	dc.b	0
 

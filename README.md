@@ -7,17 +7,17 @@ One or two players, PAL Amiga, Kickstart 1.2+. Run ko2training.exe from the
 shell or boot from the .ADF. It takes over the hardware, like a game would.
 
 - Team A is the joystick in port 2, Team B is port 1, same as Kick Off 2.
-- Fire starts a 120 second round for its own side, or starts it again from
+- Fire starts a round of 180 moves for its own side, or starts it again from
   zero. F1 (Team A) and F6 (Team B) stop a round, press again for a new one.
-  When it is stopped or time is up, only these keys work. ESC quits.
+  When it is stopped or over, only these keys work. ESC quits.
 - The lit cell is where to move, centre included. Get there within 40 frames,
   then hold it until another one lights up, after a random 2 to 50 frames.
 - The pale cell is your stick. A green flash is an OK, a red one is a KO.
-- On the way the centre, the old position and those in between are allowed;
-  from the centre go straight there. Any other one for 1 frame is forgiven,
-  2 frames in a row are a KO.
-- OK: position reached cleanly. KO: wrong direction, too slow, or position
-  lost while holding it (the next one lights up at once). TOTAL is OK - KO.
+- On the way you may pass the centre, the old position and those in between.
+  Any other one for 1 frame is forgiven, 2 frames in a row are a KO.
+- OK: position reached cleanly. KO: wrong direction, too slow or let go too
+  early; the cell stays lit until you reach it, for no OK. TOTAL = OK - KO.
 
-BUILD: "make" writes build/ko2training.adf (needs vasmm68k_mot and python3).
-The screen is gfx/background.png: edit it and run make again.
+BUILD: "make" (needs vasmm68k_mot and python3). Screen: gfx/background.png.
+
+REMEMBER: KEEP THE REQUIRED POSITION UNTIL THE NEXT MOVE, ALSO AFTER AN OK!
