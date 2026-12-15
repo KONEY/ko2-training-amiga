@@ -17,6 +17,8 @@ shell or boot from the .ADF. It takes over the hardware, like a game would.
   Any other one for 1 frame is forgiven, 2 frames in a row are a KO.
 - OK: position reached cleanly. KO: wrong direction, too slow or let go too
   early; the cell stays grey until you reach it, for no OK.
+- A position you got a KO on comes back after 3 to 11 more moves, and again
+  after each KO on it. Other KOs made while it waits don't come back.
 - TOTAL = OK - KO. HIGHEST = the best TOTAL of the rounds played to the end.
 
 BUILD: "make" (needs vasmm68k_mot and python3). Screen: gfx/background.png.

@@ -8,7 +8,8 @@
 ; one. The whole game runs inside the level 3 (VERTB) interrupt, once per
 ; frame per side; the main loop only waits for ESC. Each side plays rounds of
 ; 180 moves: fire starts one for that side, F1 / F6 stop and start those of
-; Team A / B.
+; Team A / B. A position that gets a KO is asked again 3 to 11 moves later,
+; until it is done without one.
 ;
 ; Assemble: see Makefile. background.raw, palette.i, palette2.i and cellmask.raw are
 ; made from gfx/background.png by tools/png2planes.py
@@ -68,6 +69,8 @@ WRONG_FRAMES	equ	2		; frames in a row on a wrong direction = KO (1 = no toleranc
 SCORE_MAX		equ	9999		; OK and KO stop here
 ROUND_MOVES	equ	180		; length of a round: how many times a cell lights up
 FLASH_FRAMES	equ	15		; how long a cell shows an OK or a KO
+RETRY_MIN		equ	3		; a position that got a KO is asked again after this many
+RETRY_MAX		equ	11		; to this many more moves, at random
 
 CENTRE		equ	8		; direction 8 = stick centred
 
@@ -129,7 +132,9 @@ pl_flcol		equ	50		; .w its colour
 pl_cells		equ	52		; 9 x .b colour of each cell as it is on screen now, + 1 pad byte
 pl_arrows		equ	62		; 9 x .b colour of the arrow of each cell as it is on screen now, + 1 pad byte
 pl_best		equ	72		; .w highest TOTAL of a finished round, NO_BEST = none yet
-pl_SIZE		equ	74
+pl_retry		equ	74		; .w position that got a KO and will be asked again, -1 = none
+pl_retryn		equ	76		; .w moves to come before it is, -1 = it is the one lit now
+pl_SIZE		equ	78
 
 	section	code,code
 
@@ -510,7 +515,9 @@ stickdir:	dc.b	8,4,3,2,0,8,8,1,7,8,8,8,6,5,8,8
 ; Light a random position, centre included. Never the one that was lit before, not
 ; even across rounds (nothing clears pl_last), nor the one where the stick is. In a
 ; round these are the same one, pl_target too, because it has just been held; before
-; the first one pl_target is the centre, which so never comes first
+; the first one pl_target is the centre, which so never comes first. When the moves
+; of a position that got a KO have passed, that one comes instead (see addko), unless
+; it is one that can't come: then after one more
 newtarget:
 	moveq	#0,d2			; d2 = set of those that can't come
 	move.w	pl_last(a5),d0
@@ -520,7 +527,20 @@ newtarget:
 	move.w	pl_target(a5),d0
 	bset	d0,d2
 
-	moveq	#9,d0			; how many can?
+	move.w	pl_retry(a5),d3
+	bmi.s	.rand			; no KO to ask again
+	move.w	pl_retryn(a5),d0
+	bmi.s	.done			; it was the one before, and with no KO: done with it
+	beq.s	.again
+	subq.w	#1,pl_retryn(a5)	; one move less to wait
+	bra.s	.rand
+.again:	btst	d3,d2
+	bne.s	.rand			; it is the one where the stick is: one more move first
+	move.w	#-1,pl_retryn(a5)	; it is lit again now
+	bra.s	.got
+.done:	move.w	#-1,pl_retry(a5)
+
+.rand:	moveq	#9,d0			; how many can?
 	moveq	#9-1,d3
 .each:	btst	d3,d2
 	beq.s	.can
@@ -532,7 +552,7 @@ newtarget:
 	btst	d3,d2
 	bne.s	.find
 	dbf	d0,.find
-	move.w	d3,pl_last(a5)
+.got:	move.w	d3,pl_last(a5)
 
 	cmp.w	pl_flcell(a5),d3	; a flash must never hide a new one
 	bne.s	.noflash
@@ -581,6 +601,7 @@ newround:
 	clr.w	pl_wrong(a5)
 	clr.w	pl_clean(a5)
 	clr.w	pl_flash(a5)
+	move.w	#-1,pl_retry(a5)	; a KO of the round before is not asked again
 	move.w	#1,pl_dirty(a5)
 	move.w	#CENTRE,pl_target(a5)	; not lit: just no old one to come from
 	move.w	#ST_PAUSE,pl_state(a5)
@@ -612,7 +633,10 @@ addok:
 .max:	move.w	#1,pl_dirty(a5)
 	rts
 
-; only the first KO of a move counts
+; only the first KO of a move counts. Its position will be asked again after
+; RETRY_MIN to RETRY_MAX more moves, whatever happens in them: then newtarget lights it,
+; and if it gets a KO again it is put back the same way. A KO while another one is
+; waiting is not kept
 addko:
 	tst.w	pl_clean(a5)
 	bmi.s	.rts
@@ -623,6 +647,15 @@ addko:
 	bhs.s	.max
 	addq.w	#1,pl_ko(a5)
 .max:	move.w	#1,pl_dirty(a5)
+	tst.w	pl_retry(a5)
+	bmi.s	.keep			; none waiting
+	tst.w	pl_retryn(a5)
+	bpl.s	.rts			; another one is waiting for its turn
+.keep:	move.w	pl_target(a5),pl_retry(a5)	; none, or this is the one asked again
+	moveq	#RETRY_MAX-RETRY_MIN+1,d0
+	bsr	rndrange
+	add.w	#RETRY_MIN,d0
+	move.w	d0,pl_retryn(a5)
 .rts:	rts
 
 ;------------------------------------------------------------------------------
@@ -879,6 +912,7 @@ playerA:
 	dcb.b	9,COL_BLUE		; their arrows
 	dc.b	0
 	dc.w	NO_BEST
+	dc.w	-1,0			; pl_retry, pl_retryn: no KO to ask again
 playerB:
 	dc.w	JOY0DAT,6,10
 	dc.w	GRID_Y_B*SCR_W+(213>>4)*2,213&15,238
@@ -892,6 +926,7 @@ playerB:
 	dcb.b	9,COL_YELLOW
 	dc.b	0
 	dc.w	NO_BEST
+	dc.w	-1,0			; pl_retry, pl_retryn: no KO to ask again
 
 seed:		dc.l	1
 execbase:		dc.l	0
