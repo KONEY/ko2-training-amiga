@@ -5,8 +5,10 @@ Usage: png2planes.py gfx/background.png OUTDIR
 Writes in OUTDIR:
   background.raw  4 non-interleaved bitplanes, 40 bytes x 256 lines each
   palette.i       16 copper MOVEs (colour registers $0180..$019e)
-  palette2.i      copper MOVEs for the colours that change at line SPLIT_Y
-  cellmask.raw    540 bytes: per team (A, B), per cell (9), 15 words (lines)
+  palette2.i      the copper WAIT for line SPLIT_Y and the MOVEs of the colours
+                  that change there
+  cellmask.raw    1080 bytes: per team (A, B), per cell (9): 15 words (lines)
+                  of the background mask, then 15 words of the arrow mask
 """
 import os
 import struct
@@ -16,23 +18,25 @@ import zlib
 W, H = 320, 256
 
 # The index order matters, the program relies on these:
-#  - grid cells: 8 blue and 9 yellow (one is the unlit colour of a team, the
-#    other its lit one), 12 = #CDA for the stick, 13 = #0F0 and 14 = #F00 for
-#    the OK and KO flashes. Cells are recoloured by flipping planes;
+#  - grid cells: a background colour (the team's unlit one, 8 blue or 9 yellow;
+#    10 = to reach, 13 = OK, 14 = KO) and an arrow colour (the team's other one
+#    of 8 / 9, or 5 under the stick). Both are changed by flipping planes on
+#    their masks (cellmask.raw);
 #  - the counters are drawn over the dark green plates (colour 1): setting
 #    plane 1 gives 3 (white), plane 2 gives 5 (pink), plane 3 gives 9 (yellow),
-#    clearing plane 0 gives 0 (black), both of the last two give 8 (blue).
-# 16 colours are not enough for the whole screen, so from line SPLIT_Y down the
-# copper changes some of them.
-PALETTE = [0x000, 0x060, 0x390, 0xeee, 0x080, 0xe88, 0x0a0, 0xccc,
-           0x009, 0xff0, 0xaaa, 0x6b1, 0xcda, 0x778, 0x0be, 0x889]
-PALETTE2 = {7: 0xfff, 10: 0x6a1, 13: 0x0f0, 14: 0xf00}
+#    clearing plane 0 gives 0 (black), plane 3 set + plane 0 cleared gives 8
+#    (blue), planes 1 and 2 set give 7 (grey).
+# The title bar (lines 0 to SPLIT_Y-1) has its own 13 and 14; from line SPLIT_Y
+# down the copper changes those two to OK and KO.
+PALETTE = [0x000, 0x060, 0x390, 0xeee, 0x080, 0xe88, 0x0a0, 0xaaa,
+           0x00b, 0xff0, 0x889, 0x778, 0xcda, 0x0be, 0xccc, 0xfff]
+PALETTE2 = {13: 0x0f0, 14: 0xf00}
 
 CELL_X = (51, 213)      # top-left of the 3x3 grid, Team A and Team B
-CELL_Y = 115
+CELL_Y = 106
 CELL_STEP = 16
 CELL_W = 15
-SPLIT_Y = CELL_Y - 2     # the copper list changes to PALETTE2 here
+SPLIT_Y = 24             # the copper list changes to PALETTE2 here
 # (column,row): stick UP, then clockwise, then centre
 CELL_ORDER = [(1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1), (0, 0), (1, 1)]
 
@@ -209,16 +213,22 @@ def main():
         planes.append(bytes(out))
 
     mask = bytearray()
-    for cx0 in CELL_X:
+    for team, cx0 in enumerate(CELL_X):
+        unlit, arrow = (9, 8) if team == 0 else (8, 9)
         for col, row in CELL_ORDER:
             x0 = cx0 + col * CELL_STEP
             y0 = CELL_Y + row * CELL_STEP
-            for y in range(y0, y0 + CELL_W):
-                word = 0
-                for k in range(CELL_W):
-                    if idx[y][x0 + k] in (8, 9):
-                        word |= 0x8000 >> k
-                mask += struct.pack(">H", word)
+            for col_idx in (unlit, arrow):
+                n = 0
+                for y in range(y0, y0 + CELL_W):
+                    word = 0
+                    for k in range(CELL_W):
+                        if idx[y][x0 + k] == col_idx:
+                            word |= 0x8000 >> k
+                    n += bool(word)
+                    mask += struct.pack(">H", word)
+                if not n:
+                    raise Fail(f"cell {col},{row} of team {'AB'[team]} has no pixel of colour {col_idx}")
 
     def moves(colours):
         return "".join(f"\tdc.w\t${0x180 + 2 * i:04x},${c:04x}\n" for i, c in colours)
@@ -230,6 +240,7 @@ def main():
         with open(os.path.join(outdir, "palette.i"), "w") as f:
             f.write(moves(enumerate(PALETTE)))
         with open(os.path.join(outdir, "palette2.i"), "w") as f:
+            f.write(f"\tdc.w\t${((0x2c + SPLIT_Y) << 8) | 7:04x},$fffe\n")
             f.write(moves(sorted(PALETTE2.items())))
         with open(os.path.join(outdir, "cellmask.raw"), "wb") as f:
             f.write(mask)

@@ -82,7 +82,7 @@ RD_OVER		equ	2		; all moves done or stopped by key, only F1 / F6 start another o
 ; --- screen ---
 SCR_W		equ	40		; bytes per line
 PLSIZE		equ	SCR_W*256
-GRID_Y		equ	115		; first line of the grid cells
+GRID_Y		equ	106		; first line of the grid cells
 CELL_H		equ	15		; lines in a grid cell
 NUM_CELLS		equ	5		; digit cells per counter
 NUM_PITCH		equ	7		; pixels between digit cells
@@ -92,9 +92,12 @@ GL_BLANK		equ	11
 
 COL_BLUE		equ	8
 COL_YELLOW	equ	9
-COL_STICK		equ	12		; #CDA
-COL_OK		equ	13		; #0F0 and #F00 from the grids down, see the copper list
+COL_STICK		equ	5		; pink: the arrow under the stick
+COL_REQ		equ	10		; grey: the cell to reach
+COL_OK		equ	13		; #0F0 and #F00 from the title bar down, see the copper list
 COL_KO		equ	14
+
+NO_BEST		equ	-32768		; pl_best before the first round is over
 
 ; --- player structure ---
 pl_joy		equ	0		; .w JOYxDAT offset
@@ -103,10 +106,10 @@ pl_fire2		equ	4		; .w POTGOR bit, 0 = pressed
 pl_grid		equ	6		; .w plane offset of the word holding the top-left cell
 pl_shift		equ	8		; .w x & 15 of the grid
 pl_numx		equ	10		; .w x of the first counter cell
-pl_masks		equ	12		; .l cell masks of this team
-pl_unlit		equ	16		; .w colour of an unlit cell (the lit one is the other)
+pl_masks		equ	12		; .l cell masks of this team (per cell: background, then arrow)
+pl_unlit		equ	16		; .w background of a cell at rest (its arrow is the other one of the two)
 pl_state		equ	18		; .w ST_xxx
-pl_target		equ	20		; .w position to reach, lit (8 = centre)
+pl_target		equ	20		; .w position to reach, grey (8 = centre)
 pl_way		equ	22		; .w set of positions allowed on the way there
 pl_timer		equ	24		; .w frames left in this state
 pl_wrong		equ	26		; .w frames in a row in a wrong position
@@ -123,7 +126,9 @@ pl_flash		equ	46		; .w frames left of the OK / KO flash
 pl_flcell		equ	48		; .w its cell
 pl_flcol		equ	50		; .w its colour
 pl_cells		equ	52		; 9 x .b colour of each cell as it is on screen now, + 1 pad byte
-pl_SIZE		equ	62
+pl_arrows		equ	62		; 9 x .b colour of the arrow of each cell as it is on screen now, + 1 pad byte
+pl_best		equ	72		; .w highest TOTAL of a finished round, NO_BEST = none yet
+pl_SIZE		equ	74
 
 	section	code,code
 
@@ -405,7 +410,7 @@ doplayer:
 	beq.s	.pause
 	subq.w	#ST_MOVE,d2
 	beq.s	.move
-	bra.s	.hold
+	bra	.hold
 
 	; PAUSE: a random wait before the first one of a round, wherever the stick is
 .pause:	subq.w	#1,pl_timer(a5)
@@ -420,7 +425,13 @@ doplayer:
 	bsr	newtarget
 	bra	show
 .over:	move.w	#RD_OVER,pl_round(a5)
-	bra	show
+	move.w	pl_ok(a5),d0		; a round that has played all its moves: is it the best?
+	sub.w	pl_ko(a5),d0
+	cmp.w	pl_best(a5),d0
+	ble.s	.nobest
+	move.w	d0,pl_best(a5)
+	move.w	#1,pl_dirty(a5)
+.nobest:	bra	show
 
 	; MOVE: reach the lit cell before the time is up. After a KO it stays lit, and
 	; nothing else counts, until it is reached: that scores nothing
@@ -616,31 +627,33 @@ addko:
 ;------------------------------------------------------------------------------
 ; Screen
 ;------------------------------------------------------------------------------
-; Cell colours. Every cell is pl_unlit (yellow for Team A, blue for Team B), except
-; the lit one, which is the other one of the two, and the stick, which is #CDA. The
-; lit one stays lit with the stick on it, to show that it has to be held until the
-; next one. For OK / KO the cell where the stick was takes #0F0 / #F00 for a few
-; frames, over everything else. In the pause before the first one only the stick
-; shows. A side that is not running has nothing lit, but a flash still goes on to its
-; end, also the one of the last move. The wanted colours are built in `wanted`,
-; and only the planes where a cell's colour differs from what is on screen are flipped.
+; Cell colours. A cell has a background and an arrow. The background is pl_unlit
+; (yellow for Team A, blue for Team B); grey is the cell to reach, and it stays grey
+; with the stick on it, and after a KO until it is reached. Green / red is the OK / KO
+; flash on the cell where the stick was, for a few frames, over everything else, also
+; after the round has stopped. The arrow is the other one of yellow / blue; pink is
+; where the stick is (also the centre at rest) while a round runs, also in the
+; pause before the first one. The wanted colours are built in `wanted` (backgrounds)
+; and `wantarr` (arrows), and only the planes where a colour differs from what is on
+; screen are flipped, on the background mask and on the arrow mask.
 show:
-	lea	wanted+9,a4
 	move.w	pl_unlit(a5),d4
+	move.w	d4,d3
+	eor.b	#1,d3			; the arrow colour
+	lea	wanted+9,a4
+	lea	wantarr+9,a0
 	moveq	#9-1,d0
 .fill:	move.b	d4,-(a4)		; a4 = wanted
+	move.b	d3,-(a0)
 	dbf	d0,.fill
 	cmp.w	#RD_RUN,pl_round(a5)
 	bne.s	.flash
 	move.w	pl_stick(a5),d0
+	move.b	#COL_STICK,0(a0,d0.w)
 	tst.w	pl_state(a5)
-	beq.s	.stick			; ST_PAUSE
+	beq.s	.flash			; ST_PAUSE: nothing to reach yet
 	move.w	pl_target(a5),d1
-	eor.b	#1,d4			; the lit colour
-	move.b	d4,0(a4,d1.w)
-	cmp.w	d1,d0
-	beq.s	.flash			; on the lit one
-.stick:	move.b	#COL_STICK,0(a4,d0.w)
+	move.b	#COL_REQ,0(a4,d1.w)
 .flash:	tst.w	pl_flash(a5)
 	beq.s	.draw
 	subq.w	#1,pl_flash(a5)
@@ -651,15 +664,26 @@ show:
 .cell:	move.b	0(a4,d6.w),d0
 	move.b	pl_cells(a5,d6.w),d5
 	cmp.b	d0,d5
-	beq.s	.next
+	beq.s	.arrow
 	move.b	d0,pl_cells(a5,d6.w)
 	eor.b	d0,d5			; bit = plane that differs
-	bsr	flipcell
+	moveq	#0,d0			; background mask
+	bsr.s	flipcell
+.arrow:	lea	wantarr,a0
+	move.b	0(a0,d6.w),d0
+	move.b	pl_arrows(a5,d6.w),d5
+	cmp.b	d0,d5
+	beq.s	.next
+	move.b	d0,pl_arrows(a5,d6.w)
+	eor.b	d0,d5
+	moveq	#CELL_H*2,d0		; arrow mask, after the background one
+	bsr.s	flipcell
 .next:	dbf	d6,.cell
 	rts
 
-; Flip the background of one cell in the planes whose bit is set, leaving the
-; arrows alone. d6.w = cell, d5.b = planes. Keeps d5/d6/a4/a5/a6.
+; Flip one cell in the planes whose bit is set, on one of its two masks.
+; d6.w = cell, d5.b = planes, d0.l = 0 (background) or CELL_H*2 (arrow).
+; Keeps d5/d6/a4/a5/a6.
 flipcell:
 	move.w	d6,d1
 	add.w	d1,d1
@@ -668,9 +692,10 @@ flipcell:
 	add.w	pl_grid(a5),d4
 	lea	background,a2
 	adda.w	d4,a2			; the cell in plane 0
-	mulu	#CELL_H,d1		; d1 was already a word offset
+	mulu	#CELL_H*2,d1		; d1 was already a word offset: 60 bytes per cell
 	move.l	pl_masks(a5),a3
 	add.l	d1,a3
+	add.l	d0,a3
 	move.w	pl_shift(a5),d2
 	moveq	#0,d7
 .plane:	btst	d7,d5
@@ -692,36 +717,50 @@ flipcell:
 	rts
 
 ; The counter plates are dark green (colour 1). Setting a pixel in plane 1 gives white,
-; in plane 2 pink, in plane 3 yellow; clearing it in plane 0 gives black. MOVES is pink,
-; OK white, KO black and TOTAL yellow for Team A; for Team B it is blue, which is yellow
-; with plane 0 cleared as well.
+; in plane 2 pink, in plane 3 yellow, planes 1 and 2 together grey; clearing it in plane 0
+; gives black, and with plane 3 set as well, blue. MOVES is pink, OK white, KO black for
+; Team A and blue for Team B, TOTAL yellow, HIGHEST grey (only 4 digit cells: the label
+; takes the first one).
 numbers:
 	tst.w	pl_dirty(a5)
 	beq.s	.rts
 	clr.w	pl_dirty(a5)
 	sub.l	a4,a4			; set pixels
 	move.w	pl_moves(a5),d0
-	move.l	#PLSIZE*2+194*SCR_W,d1
-	bsr.s	drawnum
+	move.l	#PLSIZE*2+185*SCR_W,d1
+	bsr.s	.draw5
 	move.w	pl_ok(a5),d0
-	move.l	#PLSIZE+205*SCR_W,d1
-	bsr.s	drawnum
-	move.l	#PLSIZE*3+227*SCR_W,d1
-	bsr.s	.total
-	move.w	#-1,a4			; clear pixels (it is a long -1)
-	move.w	pl_ko(a5),d0
-	move.l	#216*SCR_W,d1
-	bsr.s	drawnum
-	cmp.w	#COL_BLUE,pl_unlit(a5)
-	bne.s	.rts
-	move.l	#227*SCR_W,d1
-.total:	move.w	pl_ok(a5),d0
+	move.l	#PLSIZE+196*SCR_W,d1
+	bsr.s	.draw5
+	move.w	pl_ok(a5),d0
 	sub.w	pl_ko(a5),d0
+	move.l	#PLSIZE*3+218*SCR_W,d1
+	bsr.s	.draw5
+	move.w	pl_best(a5),d0
+	move.l	#PLSIZE+228*SCR_W,d1
+	bsr.s	.best
+	move.w	pl_best(a5),d0
+	move.l	#PLSIZE*2+228*SCR_W,d1
+	bsr.s	.best
+	cmp.w	#COL_BLUE,pl_unlit(a5)
+	bne.s	.ko
+	move.w	pl_ko(a5),d0
+	move.l	#PLSIZE*3+207*SCR_W,d1
+	bsr.s	.draw5
+.ko:	move.w	#-1,a4			; clear pixels (it is a long -1)
+	move.w	pl_ko(a5),d0
+	move.l	#207*SCR_W,d1
+.draw5:	moveq	#0,d6
+	moveq	#NUM_CELLS,d7
+	bra.s	drawnum
+.best:	moveq	#NUM_PITCH,d6		; right-aligned: the first cell is the label's
+	moveq	#NUM_CELLS-1,d7
 	bra.s	drawnum
 .rts:	rts
 
-; d0.w = signed value, d1.l = offset of the first line from the background, a4 = 0 to set
-; the pixels of the digits and clear those around them, -1 for the opposite
+; d0.w = signed value (NO_BEST = blank), d1.l = offset of the first line from the
+; background, a4 = 0 to set the pixels of the digits and clear those around them, -1 for
+; the opposite, d6.w = x of the first cell from pl_numx, d7.w = number of cells
 drawnum:
 	moveq	#0,d3
 	tst.w	d0
@@ -733,6 +772,8 @@ drawnum:
 .blank:	move.b	#GL_BLANK,-(a0)
 	dbf	d2,.blank
 	addq.l	#NUM_CELLS,a0
+	cmp.w	#NO_BEST,d0
+	beq.s	.nosign			; nothing to show
 	and.l	#$ffff,d0		; clean dividend
 .dig:	divu	#10,d0
 	swap	d0			; remainder = glyph index
@@ -748,8 +789,11 @@ drawnum:
 	lea	background,a1
 	add.l	d1,a1
 	move.w	pl_numx(a5),d2
-	lea	numbuf,a0
-	moveq	#NUM_CELLS-1,d3
+	add.w	d6,d2
+	lea	numbuf+NUM_CELLS,a0
+	sub.w	d7,a0			; the last d7 characters
+	move.w	d7,d3
+	subq.w	#1,d3
 .cell:	move.w	d2,d4
 	lsr.w	#4,d4
 	add.w	d4,d4
@@ -813,7 +857,7 @@ glyphs:
 	dc.b	%00000000,%00000000,%00000000,%11111100,%00000000,%00000000,%00000000,0	; minus
 	dc.b	%00000000,%00000000,%00000000,%00000000,%00000000,%00000000,%00000000,0	; blank
 
-; 9 masks per team (directions 0-8), 15 words each, 1 = cell background
+; 9 cells per team (directions 0-8): 15 words of background mask, then 15 of arrow mask
 cellmasks:
 	incbin	"cellmask.raw"
 
@@ -830,16 +874,22 @@ playerA:
 	dc.w	CENTRE,RD_WAIT,ROUND_MOVES,1,0,CENTRE,0
 	dcb.b	9,COL_YELLOW		; the cells as drawn in the art
 	dc.b	0
+	dcb.b	9,COL_BLUE		; their arrows
+	dc.b	0
+	dc.w	NO_BEST
 playerB:
 	dc.w	JOY0DAT,6,10
 	dc.w	GRID_Y*SCR_W+(213>>4)*2,213&15,238
-	dc.l	cellmasks+9*CELL_H*2
+	dc.l	cellmasks+9*CELL_H*4
 	dc.w	COL_BLUE
 	dc.w	ST_PAUSE,CENTRE,0,0,0,0,0,0,1
 	dc.w	CENTRE
 	dc.w	CENTRE,RD_WAIT,ROUND_MOVES,1,0,CENTRE,0
 	dcb.b	9,COL_BLUE
 	dc.b	0
+	dcb.b	9,COL_YELLOW
+	dc.b	0
+	dc.w	NO_BEST
 
 seed:		dc.l	1
 execbase:		dc.l	0
@@ -852,6 +902,7 @@ oldint:		dc.w	0
 quitflag:		dc.w	0
 numbuf:		ds.b	NUM_CELLS+1
 wanted:		ds.b	9+1
+wantarr:		ds.b	9+1
 	even
 
 ;------------------------------------------------------------------------------
@@ -875,9 +926,8 @@ cop_bpl:
 	dc.w	$00e4,$0000,$00e6,$0000
 	dc.w	$00e8,$0000,$00ea,$0000
 	dc.w	$00ec,$0000,$00ee,$0000
-	; 16 colours are not enough for the whole screen: from just above the grids some change,
-	; among them those of the OK and KO flashes
-	dc.w	(($2c+GRID_Y-2)<<8)|7,$fffe
+	; 16 colours are not enough for the whole screen: below the title bar 13 and 14
+	; change to those of the OK and KO flashes (palette2.i has the WAIT too)
 	include	"palette2.i"
 	dc.w	$ffff,$fffe
 

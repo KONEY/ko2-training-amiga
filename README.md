@@ -10,13 +10,14 @@ shell or boot from the .ADF. It takes over the hardware, like a game would.
 - Fire starts a round of 180 moves for its own side, or starts it again from
   zero. F1 (Team A) and F6 (Team B) stop a round, press again for a new one.
   When it is stopped or over, only these keys work. ESC quits.
-- The lit cell is where to move, centre included. Get there within 40 frames,
-  then hold it until another one lights up, after a random 2 to 50 frames.
-- The pale cell is your stick. A green flash is an OK, a red one is a KO.
+- The grey cell is where to move, centre included. Get there within 40
+  frames, then hold it until another one turns grey, after a random 2 to 50.
+- The pink arrow is your stick. A green flash is an OK, a red one is a KO.
 - On the way you may pass the centre, the old position and those in between.
   Any other one for 1 frame is forgiven, 2 frames in a row are a KO.
 - OK: position reached cleanly. KO: wrong direction, too slow or let go too
-  early; the cell stays lit until you reach it, for no OK. TOTAL = OK - KO.
+  early; the cell stays grey until you reach it, for no OK.
+- TOTAL = OK - KO. HIGHEST = the best TOTAL of the rounds played to the end.
 
 BUILD: "make" (needs vasmm68k_mot and python3). Screen: gfx/background.png.
 
