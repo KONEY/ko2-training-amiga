@@ -33,7 +33,7 @@ PALETTE = [0x000, 0x060, 0x390, 0xeee, 0x080, 0xe88, 0x0a0, 0xaaa,
 PALETTE2 = {13: 0x0f0, 14: 0xf00}
 
 CELL_X = (51, 213)      # top-left of the 3x3 grid, Team A and Team B
-CELL_Y = 106
+CELL_Y = (106, 105)     # first line of the cells, Team A and Team B
 CELL_STEP = 16
 CELL_W = 15
 SPLIT_Y = 24             # the copper list changes to PALETTE2 here
@@ -213,11 +213,11 @@ def main():
         planes.append(bytes(out))
 
     mask = bytearray()
-    for team, cx0 in enumerate(CELL_X):
+    for team, (cx0, cy0) in enumerate(zip(CELL_X, CELL_Y)):
         unlit, arrow = (9, 8) if team == 0 else (8, 9)
         for col, row in CELL_ORDER:
             x0 = cx0 + col * CELL_STEP
-            y0 = CELL_Y + row * CELL_STEP
+            y0 = cy0 + row * CELL_STEP
             for col_idx in (unlit, arrow):
                 n = 0
                 for y in range(y0, y0 + CELL_W):

@@ -82,7 +82,8 @@ RD_OVER		equ	2		; all moves done or stopped by key, only F1 / F6 start another o
 ; --- screen ---
 SCR_W		equ	40		; bytes per line
 PLSIZE		equ	SCR_W*256
-GRID_Y		equ	106		; first line of the grid cells
+GRID_Y_A		equ	106		; first line of the grid cells of Team A
+GRID_Y_B		equ	105		; and of Team B, one higher
 CELL_H		equ	15		; lines in a grid cell
 NUM_CELLS		equ	5		; digit cells per counter
 NUM_PITCH		equ	7		; pixels between digit cells
@@ -718,8 +719,8 @@ flipcell:
 
 ; The counter plates are dark green (colour 1). Setting a pixel in plane 1 gives white,
 ; in plane 2 pink, in plane 3 yellow, planes 1 and 2 together grey; clearing it in plane 0
-; gives black, and with plane 3 set as well, blue. MOVES is pink, OK white, KO black for
-; Team A and blue for Team B, TOTAL yellow, HIGHEST grey (only 4 digit cells: the label
+; gives black, and with plane 3 set as well, blue. MOVES is pink, OK white, KO black,
+; TOTAL yellow for Team A and blue for Team B, HIGHEST grey (only 4 digit cells: the label
 ; takes the first one).
 numbers:
 	tst.w	pl_dirty(a5)
@@ -742,18 +743,19 @@ numbers:
 	move.w	pl_best(a5),d0
 	move.l	#PLSIZE*2+228*SCR_W,d1
 	bsr.s	.best
-	cmp.w	#COL_BLUE,pl_unlit(a5)
-	bne.s	.ko
-	move.w	pl_ko(a5),d0
-	move.l	#PLSIZE*3+207*SCR_W,d1
-	bsr.s	.draw5
-.ko:	move.w	#-1,a4			; clear pixels (it is a long -1)
+	move.w	#-1,a4			; clear pixels (it is a long -1)
 	move.w	pl_ko(a5),d0
 	move.l	#207*SCR_W,d1
+	bsr.s	.draw5
+	cmp.w	#COL_BLUE,pl_unlit(a5)
+	bne.s	.rts
+	move.w	pl_ok(a5),d0		; Team B: TOTAL blue
+	sub.w	pl_ko(a5),d0
+	move.l	#218*SCR_W,d1
 .draw5:	moveq	#0,d6
 	moveq	#NUM_CELLS,d7
 	bra.s	drawnum
-.best:	moveq	#NUM_PITCH,d6		; right-aligned: the first cell is the label's
+.best:	moveq	#NUM_PITCH+1,d6		; the first cell is the label's, and the mockup has them one pixel right
 	moveq	#NUM_CELLS-1,d7
 	bra.s	drawnum
 .rts:	rts
@@ -866,7 +868,7 @@ cellmasks:
 ; Team A = joystick port 2, Team B = port 1
 playerA:
 	dc.w	JOY1DAT,7,14
-	dc.w	GRID_Y*SCR_W+(51>>4)*2,51&15,76
+	dc.w	GRID_Y_A*SCR_W+(51>>4)*2,51&15,76
 	dc.l	cellmasks
 	dc.w	COL_YELLOW
 	dc.w	ST_PAUSE,CENTRE,0,0,0,0,0,0,1
@@ -879,7 +881,7 @@ playerA:
 	dc.w	NO_BEST
 playerB:
 	dc.w	JOY0DAT,6,10
-	dc.w	GRID_Y*SCR_W+(213>>4)*2,213&15,238
+	dc.w	GRID_Y_B*SCR_W+(213>>4)*2,213&15,238
 	dc.l	cellmasks+9*CELL_H*4
 	dc.w	COL_BLUE
 	dc.w	ST_PAUSE,CENTRE,0,0,0,0,0,0,1
