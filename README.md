@@ -18,10 +18,15 @@ shell or boot from the .ADF. It takes over the hardware, like a game would.
   Any other one for 1 frame is forgiven, 2 frames in a row are a KO.
 - OK: position reached cleanly. KO: wrong direction, too slow or let go too
   early; the cell stays grey until you reach it, for no OK.
+- Sounds from Kick Off 2: F1 / F6 start a round with a whistle, fire is a
+  kick, three whistles end a round, with a cheer when it beats the HIGHEST.
+  A KO hits the woodwork, an OK is a pass (F10 turns this one off and on).
+  Team A plays on the left speaker, Team B on the right.
 - A position you got a KO on comes back after 3 to 11 more moves, and again
   after each KO on it. Other KOs made while it waits don't come back.
 - TOTAL = OK - KO. HIGHEST = the best TOTAL of the rounds played to the end.
 
 BUILD: "make" (needs vasmm68k_mot and python3). Screen: gfx/background.png.
+Sounds: sfx/sounds (Kick Off 2's own).
 
 REMEMBER: KEEP THE REQUIRED POSITION UNTIL THE NEXT MOVE, ALSO AFTER AN OK!

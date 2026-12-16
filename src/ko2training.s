@@ -11,8 +11,15 @@
 ; Team A / B. A position that gets a KO is asked again 3 to 11 moves later,
 ; until it is done without one.
 ;
+; The sounds are Kick Off 2's own samples: F1 / F6 start a round with a whistle,
+; fire is a kick, three whistles end a round (with a cheer when it beats the
+; HIGHEST), a KO is the ball hitting the woodwork, an OK is a pass. Team A plays on the left speaker, Team B on the
+; right. The player runs in the VBL interrupt, once per frame, with no audio
+; interrupts: see `sounds`.
+;
 ; Assemble: see Makefile. background.raw, palette.i, palette2.i and cellmask.raw are
-; made from gfx/background.png by tools/png2planes.py
+; made from gfx/background.png by tools/png2planes.py; sounds.raw and sounds.i
+; from sfx/sounds by tools/sounds2raw.py
 ;==============================================================================
 
 ; --- exec ---
@@ -49,6 +56,12 @@ DMACON		equ	$096
 INTENA		equ	$09a
 INTREQ		equ	$09c
 SPR0POS		equ	$140
+AUD0LC		equ	$0a0		; channel n is at AUD0LC+n*$10, with these inside it:
+AUD_LC		equ	0		; .l address of the sample
+AUD_LEN		equ	4		; .w length in words
+AUD_PER		equ	6		; .w period
+AUD_VOL		equ	8		; .w volume 0-64
+AUD_STEP		equ	$10
 
 ; --- CIA ---
 CIAA_PRA		equ	$bfe001
@@ -60,6 +73,7 @@ CIAB_PRB		equ	$bfd100
 KEY_ESC		equ	$45
 KEY_F1		equ	$50
 KEY_F6		equ	$55
+KEY_F10		equ	$59
 
 ; --- rules (tune here) ---
 REACH_FRAMES	equ	40		; frames to reach a lit cell
@@ -71,6 +85,10 @@ ROUND_MOVES	equ	180		; length of a round: how many times a cell lights up
 FLASH_FRAMES	equ	2		; how long a cell shows an OK or a KO, then its colour comes back
 RETRY_MIN		equ	3		; a position that got a KO is asked again after this many
 RETRY_MAX		equ	11		; to this many more moves, at random
+VOL_KO		equ	64		; volumes of the sounds, 0-64
+VOL_OK		equ	40		; (a sequence plays at the volume of its first sample)
+VOL_KICK		equ	64
+VOL_WHISTLE	equ	64
 
 CENTRE		equ	8		; direction 8 = stick centred
 
@@ -81,6 +99,12 @@ ST_HOLD		equ	2
 RD_WAIT		equ	0		; stopped, fire starts the round
 RD_RUN		equ	1
 RD_OVER		equ	2		; all moves done or stopped by key, only F1 / F6 start another one
+
+; --- sound channels ---
+CH_IDLE		equ	0		; looping the silent word
+CH_CUT		equ	1		; DMA off for this frame, the new sound starts in the next one
+CH_PLAY		equ	2		; a sample is playing, nothing queued after it yet
+CH_QUEUED		equ	3		; the one after it (or the silence) is queued
 
 ; --- screen ---
 SCR_W		equ	40		; bytes per line
@@ -134,7 +158,28 @@ pl_arrows		equ	62		; 9 x .b colour of the arrow of each cell as it is on screen 
 pl_best		equ	72		; .w highest TOTAL of a finished round, NO_BEST = none yet
 pl_retry		equ	74		; .w position that got a KO and will be asked again, -1 = none
 pl_retryn		equ	76		; .w moves to come before it is, -1 = it is the one lit now
-pl_SIZE		equ	78
+pl_fxch		equ	78		; .l channel of the OK / KO sounds
+pl_refch		equ	82		; .l channel of the whistles and the crowd
+pl_SIZE		equ	86
+
+; --- sound channel structure: one for each of the four Paula channels ---
+ch_regs		equ	0		; .l address of its AUDxLC
+ch_bit		equ	4		; .w its bit in DMACON
+ch_new		equ	6		; .l sequence asked for in this frame, 0 = none
+ch_seq		equ	10		; .l next entries of the sequence playing (pointer into the list)
+ch_left		equ	14		; .l time left of the sample now playing, 1/256 of a frame
+ch_next		equ	18		; .l descriptor queued to follow it, 0 = silence
+ch_state		equ	22		; .w CH_xxx
+ch_SIZE		equ	24
+
+; --- sample descriptor ---
+sd_ptr		equ	0		; .l the samples, in chip RAM
+sd_len		equ	4		; .w length in words
+sd_per		equ	6		; .w period
+sd_vol		equ	8		; .w volume
+sd_dur		equ	10		; .l playing time, 1/256 of a frame
+
+	include	"sounds.i"
 
 	section	code,code
 
@@ -200,6 +245,18 @@ start:
 	; POTGO: drive the POTGOR button pins so the second fire buttons can be read
 	move.w	#$ff00,POTGO(a6)
 
+	; sound: every channel plays the silent word in a loop, the volume is 0 until
+	; something is asked for
+	lea	chan0,a0
+	moveq	#4-1,d1
+.aud:	move.l	ch_regs(a0),a1
+	move.l	#silence,AUD_LC(a1)
+	move.w	#1,AUD_LEN(a1)
+	move.w	#1193,AUD_PER(a1)
+	move.w	#0,AUD_VOL(a1)
+	lea	ch_SIZE(a0),a0
+	dbf	d1,.aud
+
 	; bitplane pointers into copperlist
 	lea	cop_bpl,a0
 	move.l	#background,d0
@@ -230,7 +287,7 @@ start:
 
 	move.l	#copper,COP1LC(a6)
 	move.w	d0,COPJMP1(a6)
-	move.w	#$8380,DMACON(a6)	; SET|DMAEN|BPLEN|COPEN
+	move.w	#$838f,DMACON(a6)	; SET|DMAEN|BPLEN|COPEN|AUD3-AUD0
 	move.w	#$c020,INTENA(a6)	; SET|INTEN|VERTB
 
 ;------------------------------------------------------------------------------
@@ -246,6 +303,10 @@ exit:
 	move.w	#$7fff,INTREQ(a6)
 	bsr	waitvb
 	move.w	#$7fff,DMACON(a6)
+	move.w	#0,AUD0LC+0*AUD_STEP+AUD_VOL(a6)	; the volumes stay where they are otherwise
+	move.w	#0,AUD0LC+1*AUD_STEP+AUD_VOL(a6)
+	move.w	#0,AUD0LC+2*AUD_STEP+AUD_VOL(a6)
+	move.w	#0,AUD0LC+3*AUD_STEP+AUD_VOL(a6)
 
 	move.l	vbrbase,a0
 	move.l	oldvec,$6c(a0)
@@ -308,6 +369,7 @@ vblirq:
 	bsr	doplayer
 	lea	playerB,a5
 	bsr	doplayer
+	bsr	sounds			; after both players have asked for theirs
 	; the numbers are below the grids, so they can wait until both grids are done
 	lea	playerA,a5
 	bsr	numbers
@@ -320,7 +382,7 @@ vblirq:
 	rte
 
 ; ESC quits, F1 / F6 stop and start the rounds of Team A / Team B (the same keys as
-; in Kick Off 2)
+; in Kick Off 2), F10 turns the OK sound off and on
 keyboard:
 	move.b	CIAA_ICR,d0		; read clears flags
 	btst	#3,d0
@@ -337,8 +399,17 @@ keyboard:
 	ror.b	#1,d0
 	bmi.s	.nokey			; key up
 	cmp.b	#KEY_ESC,d0
-	bne.s	.f1
+	bne.s	.f10
 	move.w	#1,quitflag
+.f10:	cmp.b	#KEY_F10,d0
+	bne.s	.f1
+	eor.w	#1,oksound
+	beq.s	.nokey			; off now
+	lea	seq_ok,a0		; on again: both sides hear it is back
+	lea	chan0,a1
+	bsr	sound
+	lea	chan1,a1
+	bra	sound
 .f1:	lea	playerA,a5
 	cmp.b	#KEY_F1,d0
 	beq.s	roundkey
@@ -348,12 +419,17 @@ keyboard:
 .nokey:	rts
 
 ; The first press stops a round that is running: its score and moves stay on screen.
-; The next one starts a new round, as it does for any side that is not running
+; The next one starts a new round, as it does for any side that is not running, with
+; the referee's whistle (fire starts one with a kick instead, see doplayer)
 roundkey:
 	cmp.w	#RD_RUN,pl_round(a5)
-	bne	newround
+	bne.s	.new
 	move.w	#RD_OVER,pl_round(a5)
 	rts
+.new:	bsr	newround
+	lea	seq_start,a0		; one whistle
+	move.l	pl_refch(a5),a1
+	bra	sound
 
 ;------------------------------------------------------------------------------
 ; Random numbers (xorshift32). random and friends trash d0/d1 only.
@@ -401,17 +477,22 @@ doplayer:
 	move.w	d0,pl_stick(a5)
 	move.w	pl_fire(a5),d2
 	move.w	d1,pl_fire(a5)
-	cmp.w	#RD_OVER,pl_round(a5)
-	beq	show			; the round is over: only F1 / F6 go on from here
 	tst.w	d1
 	beq.s	.nofire
 	tst.w	d2
 	bne.s	.nofire
-	bsr	newround		; fire has just been pressed
+	lea	seq_kick,a0		; fire has just been pressed: a kick, whatever it does
+	move.l	pl_fxch(a5),a1
+	bsr	sound
+	cmp.w	#RD_OVER,pl_round(a5)
+	beq	show			; the round is over: only F1 / F6 go on from here
+	bsr	newround
 	bra	show
 .nofire:
-	tst.w	pl_round(a5)
+	move.w	pl_round(a5),d2
 	beq	show			; RD_WAIT
+	subq.w	#RD_OVER,d2
+	beq	show			; the round is over: only F1 / F6 go on from here
 
 	move.w	pl_state(a5),d2
 	beq.s	.pause
@@ -432,13 +513,19 @@ doplayer:
 	bsr	newtarget
 	bra	show
 .over:	move.w	#RD_OVER,pl_round(a5)
+	lea	seq_end,a0		; three whistles
 	move.w	pl_ok(a5),d0		; a round that has played all its moves: is it the best?
 	sub.w	pl_ko(a5),d0
 	cmp.w	pl_best(a5),d0
 	ble.s	.nobest
-	move.w	d0,pl_best(a5)
+	cmp.w	#NO_BEST,pl_best(a5)
+	beq.s	.first			; the first HIGHEST: no cheer, there was nothing to beat
+	lea	seq_best,a0		; whistles and the crowd
+.first:	move.w	d0,pl_best(a5)
 	move.w	#1,pl_dirty(a5)
-.nobest:	bra	show
+.nobest:	move.l	pl_refch(a5),a1
+	bsr	sound
+	bra	show
 
 	; MOVE: reach the lit cell before the time is up. After a KO it stays lit, and
 	; nothing else counts, until it is reached: that scores nothing
@@ -628,7 +715,12 @@ flash:
 addok:
 	moveq	#COL_OK,d0
 	bsr	flash
-	cmp.w	#SCORE_MAX,pl_ok(a5)
+	tst.w	oksound			; F10 can turn this one off
+	beq.s	.mute
+	lea	seq_ok,a0
+	move.l	pl_fxch(a5),a1
+	bsr	sound
+.mute:	cmp.w	#SCORE_MAX,pl_ok(a5)
 	bhs.s	.max
 	addq.w	#1,pl_ok(a5)
 .max:	move.w	#1,pl_dirty(a5)
@@ -641,6 +733,9 @@ addok:
 addko:
 	tst.w	pl_clean(a5)
 	bmi.s	.rts
+	lea	seq_ko,a0		; only a KO that counts hits the woodwork
+	move.l	pl_fxch(a5),a1
+	bsr	sound
 	moveq	#COL_KO,d0
 	bsr	flash
 	move.w	#-1,pl_clean(a5)
@@ -658,6 +753,102 @@ addko:
 	add.w	#RETRY_MIN,d0
 	move.w	d0,pl_retryn(a5)
 .rts:	rts
+
+;------------------------------------------------------------------------------
+; Sound
+;------------------------------------------------------------------------------
+; Every channel always runs with its DMA on. When it has nothing to play it loops
+; the one silent word `silence` (LEN = 1). Paula reloads AUDxLC / AUDxLEN at the end
+; of every pass, so a sample whose LC / LEN are written starts within one silent
+; word. One frame later, when it has certainly been latched, the follower (the next
+; sample of the sequence, or the silence) is written, and it plays when the current
+; one ends: so a sequence is gapless without any audio interrupt. The period and
+; the volume are not latched, they would change the sample that is playing, so
+; they are written once, at the start of a sequence (which is why the whistles, the
+; rise and the fade share a period, and a sequence has the volume of its first
+; sample). ch_left counts down the playing time, to know when the queued sample has
+; begun and the next one can be queued.
+; A new sound on a channel that is busy has to cut it: Paula needs the DMA of the
+; channel off for a moment to drop the sample it is playing, so this frame it is
+; switched off and the new sound starts, with the DMA on, in the next one.
+
+; a0 = sequence (a list of sample descriptors ending with 0), a1 = channel.
+; The game logic calls this, only `sounds` touches the hardware. Keeps all registers
+sound:	move.l	a0,ch_new(a1)
+	rts
+
+; Once per frame, after the players. a6 = CUSTOM
+sounds:
+	lea	chan0,a1
+	moveq	#4-1,d2
+.chan:	move.l	ch_new(a1),d0
+	beq.s	.old
+	clr.l	ch_new(a1)
+	move.l	d0,ch_seq(a1)
+	tst.w	ch_state(a1)		; CH_IDLE
+	beq.s	.start
+	move.w	ch_bit(a1),DMACON(a6)	; cut the one that plays, no SET bit: off
+	move.w	#CH_CUT,ch_state(a1)
+	bra	.next
+
+.old:	move.w	ch_state(a1),d0
+	beq	.next			; CH_IDLE
+	subq.w	#CH_CUT,d0
+	beq.s	.start			; the DMA was off, the new one starts now
+	subq.w	#CH_PLAY-CH_CUT,d0
+	bne.s	.queued
+
+	; CH_PLAY: queue what comes after it, the next of the sequence or the silence
+	move.l	ch_regs(a1),a2
+	move.l	ch_seq(a1),a0
+	move.l	(a0)+,d0
+	beq.s	.silent
+	move.l	d0,a3
+	move.l	sd_ptr(a3),AUD_LC(a2)
+	move.w	sd_len(a3),AUD_LEN(a2)
+	move.l	d0,ch_next(a1)
+	move.l	a0,ch_seq(a1)		; past the one queued
+	bra.s	.queue
+.silent:	move.l	#silence,AUD_LC(a2)	; the end: ch_seq stays, nothing more is read
+	move.w	#1,AUD_LEN(a2)
+	clr.l	ch_next(a1)
+.queue:	move.w	#CH_QUEUED,ch_state(a1)
+
+.queued:	sub.l	#256,ch_left(a1)	; one more frame played
+	bgt.s	.next
+	; the one that was playing has ended, the queued one is playing now
+	move.l	ch_next(a1),d0
+	bne.s	.go
+	clr.w	ch_state(a1)		; CH_IDLE: it is the silence
+	bra.s	.next
+.go:	move.l	d0,a3
+	move.l	sd_dur(a3),d0
+	add.l	d0,ch_left(a1)		; what is left over is part of the new one
+	move.w	#CH_PLAY,ch_state(a1)
+	bra.s	.next
+
+	; start the first sample of the sequence: its LC / LEN go in while the channel
+	; loops the silence, or while its DMA is off after a cut
+.start:	move.l	ch_regs(a1),a2
+	move.l	ch_seq(a1),a0
+	move.l	(a0)+,d0		; never 0: a sequence has at least one sample
+	move.l	a0,ch_seq(a1)
+	move.l	d0,a3
+	move.l	sd_ptr(a3),AUD_LC(a2)
+	move.w	sd_len(a3),AUD_LEN(a2)
+	move.w	sd_per(a3),AUD_PER(a2)
+	move.w	sd_vol(a3),AUD_VOL(a2)
+	cmp.w	#CH_CUT,ch_state(a1)
+	bne.s	.run
+	move.w	ch_bit(a1),d1
+	or.w	#$8000,d1		; SET
+	move.w	d1,DMACON(a6)
+.run:	move.l	sd_dur(a3),ch_left(a1)	; it is not counted down in this frame
+	move.w	#CH_PLAY,ch_state(a1)
+
+.next:	lea	ch_SIZE(a1),a1
+	dbf	d2,.chan
+	rts
 
 ;------------------------------------------------------------------------------
 ; Screen
@@ -893,6 +1084,34 @@ glyphs:
 	dc.b	%00000000,%00000000,%00000000,%11111100,%00000000,%00000000,%00000000,0	; minus
 	dc.b	%00000000,%00000000,%00000000,%00000000,%00000000,%00000000,%00000000,0	; blank
 
+; Samples, as in sounds.i: pointer, length in words, period, volume, playing time
+snd_ko:		dc.l	samples+SND_KO_OFF
+		dc.w	SND_KO_LEN,SND_KO_PER,VOL_KO
+		dc.l	SND_KO_DUR
+snd_ok:		dc.l	samples+SND_OK_OFF
+		dc.w	SND_OK_LEN,SND_OK_PER,VOL_OK
+		dc.l	SND_OK_DUR
+snd_kick:		dc.l	samples+SND_KICK_OFF
+		dc.w	SND_KICK_LEN,SND_KICK_PER,VOL_KICK
+		dc.l	SND_KICK_DUR
+snd_whistle:	dc.l	samples+SND_WHISTLE_OFF
+		dc.w	SND_WHISTLE_LEN,SND_WHISTLE_PER,VOL_WHISTLE
+		dc.l	SND_WHISTLE_DUR
+snd_rise:		dc.l	samples+SND_RISE_OFF
+		dc.w	SND_RISE_LEN,SND_RISE_PER,VOL_WHISTLE
+		dc.l	SND_RISE_DUR
+snd_fade:		dc.l	samples+SND_FADE_OFF
+		dc.w	SND_FADE_LEN,SND_FADE_PER,VOL_WHISTLE
+		dc.l	SND_FADE_DUR
+
+; Sequences: the samples to play one after the other, ended by 0
+seq_ko:		dc.l	snd_ko,0
+seq_ok:		dc.l	snd_ok,0
+seq_kick:		dc.l	snd_kick,0
+seq_start:	dc.l	snd_whistle,0
+seq_end:		dc.l	snd_whistle,snd_whistle,snd_whistle,0
+seq_best:		dc.l	snd_whistle,snd_whistle,snd_whistle,snd_rise,snd_fade,0
+
 ; 9 cells per team (directions 0-8): 15 words of background mask, then 15 of arrow mask
 cellmasks:
 	incbin	"cellmask.raw"
@@ -914,6 +1133,7 @@ playerA:
 	dc.b	0
 	dc.w	NO_BEST
 	dc.w	-1,0			; pl_retry, pl_retryn: no KO to ask again
+	dc.l	chan0,chan3		; pl_fxch, pl_refch: both on the left speaker
 playerB:
 	dc.w	JOY0DAT,6,10
 	dc.w	GRID_Y_B*SCR_W+(213>>4)*2,213&15,238
@@ -928,6 +1148,25 @@ playerB:
 	dc.b	0
 	dc.w	NO_BEST
 	dc.w	-1,0			; pl_retry, pl_retryn: no KO to ask again
+	dc.l	chan1,chan2		; both on the right speaker
+
+; Paula channels 0 and 3 are the left speaker, 1 and 2 the right one
+chan0:	dc.l	CUSTOM+AUD0LC+0*AUD_STEP
+	dc.w	1
+	dc.l	0,0,0,0
+	dc.w	CH_IDLE
+chan1:	dc.l	CUSTOM+AUD0LC+1*AUD_STEP
+	dc.w	2
+	dc.l	0,0,0,0
+	dc.w	CH_IDLE
+chan2:	dc.l	CUSTOM+AUD0LC+2*AUD_STEP
+	dc.w	4
+	dc.l	0,0,0,0
+	dc.w	CH_IDLE
+chan3:	dc.l	CUSTOM+AUD0LC+3*AUD_STEP
+	dc.w	8
+	dc.l	0,0,0,0
+	dc.w	CH_IDLE
 
 seed:		dc.l	1
 execbase:		dc.l	0
@@ -938,6 +1177,7 @@ oldvec:		dc.l	0
 olddma:		dc.w	0
 oldint:		dc.w	0
 quitflag:		dc.w	0
+oksound:		dc.w	1			; 0 = F10 turned the OK sound off
 numbuf:		ds.b	NUM_CELLS+1
 wanted:		ds.b	9+1
 wantarr:		ds.b	9+1
@@ -968,6 +1208,12 @@ cop_bpl:
 	; change to those of the OK and KO flashes (palette2.i has the WAIT too)
 	include	"palette2.i"
 	dc.w	$ffff,$fffe
+
+;------------------------------------------------------------------------------
+	section	sounds,data_c
+samples:
+	incbin	"sounds.raw"
+silence:	dc.w	0			; the one word that idle channels loop
 
 ;------------------------------------------------------------------------------
 	section	gfx,data_c
