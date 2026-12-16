@@ -1,0 +1,19 @@
+# Pushing a tag like v1.0 publishes a GitHub release with the committed
+# build/ko2training.zip (ADF, exe, README, link to the repo). Run "make"
+# and commit the zip before tagging.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: build/ko2training.zip
+          fail_on_unmatched_files: true
+          generate_release_notes: true
