@@ -4,7 +4,7 @@ BUILD := build
 all: $(BUILD)/ko2training.zip KO2_training_x2.png
 
 # The Windows shortcut to the repo that goes in the release zip
-LINK := KONEY-ko2-training-amiga- A tool for training joystick skills.url
+LINK := KONEY-ko2-training-amiga- GITHUB.url
 
 # One run produces background.raw, palette.i, palette2.i and cellmask.raw
 $(BUILD)/background.raw: gfx/background.png tools/png2planes.py | $(BUILD)
@@ -31,10 +31,11 @@ $(BUILD)/ko2training.adf: $(BUILD)/ko2training.exe $(BUILD)/type $(BUILD)/pause 
 	python3 tools/mkadf.py $@ --label KO2TRAINING $(BUILD)/ko2training.exe:ko2training.exe $(BUILD)/type:c/Type $(BUILD)/pause:c/Pause $(BUILD)/startup-sequence:s/startup-sequence $(BUILD)/README.md:README.md
 	python3 tools/mkadf.py --check $@
 
-# The release download: ADF, exe, the boot README and the link to the repo
-$(BUILD)/ko2training.zip: $(BUILD)/ko2training.adf $(BUILD)/ko2training.exe $(BUILD)/README.md $(subst $(eval) ,\ ,$(LINK))
+# The release download: ADF, exe, the boot README, the screenshot and the link
+# to the repo
+$(BUILD)/ko2training.zip: $(BUILD)/ko2training.adf $(BUILD)/ko2training.exe $(BUILD)/README.md KO2_training_x2.png $(subst $(eval) ,\ ,$(LINK))
 	rm -f $@
-	python3 -m zipfile -c $@ $(BUILD)/ko2training.adf $(BUILD)/ko2training.exe $(BUILD)/README.md "$(LINK)"
+	python3 -m zipfile -c $@ $(BUILD)/ko2training.adf $(BUILD)/ko2training.exe $(BUILD)/README.md KO2_training_x2.png "$(LINK)"
 
 # The mockup at double size, for README.md
 KO2_training_x2.png: KO2_training.png tools/png2x.py tools/png2planes.py
