@@ -12,7 +12,8 @@ shell or boot from the .ADF. It takes over the hardware, like a game would.
   When it is stopped or over, only these keys work. ESC quits.
 - The grey cell is where to move, centre included. Get there within 40
   frames, then hold it until another one turns grey, after a random 2 to 50.
-- The pink arrow is your stick. A green flash is an OK, a red one is a KO.
+- The pink arrow is your stick, shown at any time. A short green flash is an
+  OK, a red one is a KO.
 - On the way you may pass the centre, the old position and those in between.
   Any other one for 1 frame is forgiven, 2 frames in a row are a KO.
 - OK: position reached cleanly. KO: wrong direction, too slow or let go too

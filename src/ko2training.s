@@ -68,7 +68,7 @@ HOLD_MAX		equ	50
 WRONG_FRAMES	equ	2		; frames in a row on a wrong direction = KO (1 = no tolerance)
 SCORE_MAX		equ	9999		; OK and KO stop here
 ROUND_MOVES	equ	180		; length of a round: how many times a cell lights up
-FLASH_FRAMES	equ	15		; how long a cell shows an OK or a KO
+FLASH_FRAMES	equ	2		; how long a cell shows an OK or a KO, then its colour comes back
 RETRY_MIN		equ	3		; a position that got a KO is asked again after this many
 RETRY_MAX		equ	11		; to this many more moves, at random
 
@@ -217,7 +217,8 @@ start:
 .mix:	bsr	random
 	dbf	d7,.mix
 
-	; screen content before display is enabled: only the numbers, nothing is lit
+	; screen content before display is enabled: only the numbers, nothing is lit (the
+	; stick shows from the first frame)
 	lea	playerA,a5
 	bsr	numbers
 	lea	playerB,a5
@@ -664,11 +665,11 @@ addko:
 ; Cell colours. A cell has a background and an arrow. The background is pl_unlit
 ; (yellow for Team A, blue for Team B); grey is the cell to reach, and it stays grey
 ; with the stick on it, and after a KO until it is reached. Green / red is the OK / KO
-; flash on the cell where the stick was, for a few frames, over everything else, also
-; after the round has stopped. The arrow is the other one of yellow / blue; pink is
-; where the stick is (also the centre at rest) while a round runs, also in the
-; pause before the first one. The wanted colours are built in `wanted` (backgrounds)
-; and `wantarr` (arrows), and only the planes where a colour differs from what is on
+; flash on the cell where the stick was, for FLASH_FRAMES frames, over everything else,
+; also after the round has stopped; then the cell is drawn as it would be without it.
+; The arrow is the other one of yellow / blue; pink is where the stick is (also the
+; centre at rest) at any time, round running or not. The wanted colours are built
+; in `wanted` (backgrounds) and `wantarr` (arrows), and only the planes where a colour differs from what is on
 ; screen are flipped, on the background mask and on the arrow mask.
 show:
 	move.w	pl_unlit(a5),d4
@@ -680,10 +681,10 @@ show:
 .fill:	move.b	d4,-(a4)		; a4 = wanted
 	move.b	d3,-(a0)
 	dbf	d0,.fill
-	cmp.w	#RD_RUN,pl_round(a5)
-	bne.s	.flash
 	move.w	pl_stick(a5),d0
 	move.b	#COL_STICK,0(a0,d0.w)
+	cmp.w	#RD_RUN,pl_round(a5)
+	bne.s	.flash			; nothing to reach when stopped or over
 	tst.w	pl_state(a5)
 	beq.s	.flash			; ST_PAUSE: nothing to reach yet
 	move.w	pl_target(a5),d1
