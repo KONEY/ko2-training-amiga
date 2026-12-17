@@ -1,0 +1,27 @@
+{KO2 TRAINING}: training ground for joystick movements precision and timings
+
+{KEYS}
+ - [F1]/[F6]  Start round for Team A/B. Press again to stop it
+ - [Fire]   Reset round
+ - [HELP]   Flip pages: this help, training ground, scoreboard
+ - [F10]    Toggle OK sound off/on
+ - [ESC]    Quit
+
+{RULES}
+ - Pink arrow: your stick. Green flash: OK. Red flash: KO
+ - OK: reached cleanly. KO: wrong direction, too slow or let go too early
+ - Grey cell is where to move, centre included
+ - Reach it within the time and [HOLD IT] until the next one turns grey
+ - On the way pass only the centre, old position or those in-between
+ - Another position for 1 frame is forgiven, 2 frames in a row are a KO
+ - After a KO player still must reach required position to proceed
+
+{SPECS}
+ - Team A: joystick in port 2. Team B: port 1, same as KickOff 2
+ - Round: 180 moves. Reach: 40 frames. Hold: random, 2 to 50 frames
+ - Timing: frame gap after an OK move is also random
+ - TOTAL = OK - KO. HIGHEST: best TOTAL of the rounds played to the end
+ - A position you got a KO have more chances to come back shortly after
+ - Scoreboard: every round played to the end, for each team
+
+^{Press [HELP] to flip page}

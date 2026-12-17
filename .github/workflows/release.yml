@@ -1,5 +1,5 @@
 # Pushing a tag like v1.0 publishes a GitHub release with the committed
-# build/ko2training.zip (ADF, exe, README, screenshot, link to the repo),
+# build/ko2training.zip (ADF, exe, README, screenshots, link to the repo),
 # attached as AMIGA_ko2training_v1.0.zip. Run "make" and commit the zip before
 # tagging.
 name: release

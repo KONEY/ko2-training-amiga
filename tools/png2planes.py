@@ -2,6 +2,7 @@
 """Convert the 320x256 background PNG to Amiga data (stdlib only).
 
 Usage: png2planes.py gfx/background.png OUTDIR
+       png2planes.py --page IN.png OUT.raw     (the planes only, for a plain page)
 Writes in OUTDIR:
   background.raw  4 non-interleaved bitplanes, 40 bytes x 256 lines each
   palette.i       16 copper MOVEs (colour registers $0180..$019e)
@@ -164,12 +165,9 @@ def read_png(path):
     return w, h, rows
 
 
-def main():
-    if len(sys.argv) != 3:
-        raise Fail("usage: png2planes.py gfx/background.png OUTDIR")
-    src, outdir = sys.argv[1:]
-    w, h, rows = read_png(src)
-
+def to_planes(rows):
+    """Colour indexes and the 4 bitplanes of a 320x256 picture: the palette of
+    the title bar above SPLIT_Y, the one with the copper changes below it"""
     lower = [PALETTE2.get(i, c) for i, c in enumerate(PALETTE)]
 
     def indexes(y0, y1, palette):
@@ -211,6 +209,26 @@ def main():
                     v = (v << 1) | ((row[x + k] >> pl) & 1)
                 out.append(v)
         planes.append(bytes(out))
+    return idx, planes
+
+
+def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--page":
+        # a plain page: the planes only, no palette files, no cell masks
+        _, rows = read_png(sys.argv[2])[1:]
+        _, planes = to_planes(rows)
+        try:
+            with open(sys.argv[3], "wb") as f:
+                f.write(b"".join(planes))
+        except OSError as e:
+            raise Fail(f"cannot write {sys.argv[3]}: {e.strerror}")
+        return
+    if len(sys.argv) != 3:
+        raise Fail("usage: png2planes.py gfx/background.png OUTDIR\n"
+                   "       png2planes.py --page IN.png OUT.raw")
+    src, outdir = sys.argv[1:]
+    w, h, rows = read_png(src)
+    idx, planes = to_planes(rows)
 
     mask = bytearray()
     for team, (cx0, cy0) in enumerate(zip(CELL_X, CELL_Y)):

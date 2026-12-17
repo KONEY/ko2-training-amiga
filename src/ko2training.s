@@ -6,20 +6,24 @@
 ; (Team A on joystick port 2, Team B on port 1, as in Kick Off 2) each light a
 ; 3x3 grid cell and the player must reach it, hold it, and move on to the next
 ; one. The whole game runs inside the level 3 (VERTB) interrupt, once per
-; frame per side; the main loop only waits for ESC. Each side plays rounds of
+; frame per side; the main loop only waits for ESC. There are three pages, HELP goes
+; to the next one: help (shown at the start, hires text under the lowres title bar),
+; training, and the scoreboard with every round played to the end. While the training
+; is not shown its rounds wait. Each side plays rounds of
 ; 180 moves: fire starts one for that side, F1 / F6 stop and start those of
 ; Team A / B. A position that gets a KO is asked again 3 to 11 moves later,
 ; until it is done without one.
 ;
 ; The sounds are Kick Off 2's own samples: F1 / F6 start a round with a whistle,
 ; fire is a kick, three whistles end a round (with a cheer when it beats the
-; HIGHEST), a KO is the ball hitting the woodwork, an OK is a pass. Team A plays on the left speaker, Team B on the
-; right. The player runs in the VBL interrupt, once per frame, with no audio
+; HIGHEST), a KO is the ball hitting the woodwork, an OK is a pass. Team A plays on
+; the left speaker, Team B on the right. The player runs in the VBL interrupt, once per frame, with no audio
 ; interrupts: see `sounds`.
 ;
 ; Assemble: see Makefile. background.raw, palette.i, palette2.i and cellmask.raw are
-; made from gfx/background.png by tools/png2planes.py; sounds.raw and sounds.i
-; from sfx/sounds by tools/sounds2raw.py
+; made from gfx/background.png by tools/png2planes.py, scoreboard.raw from
+; gfx/scoreboard.png by the same; help.raw from src/help.txt by tools/help2planes.py;
+; sounds.raw and sounds.i from sfx/sounds by tools/sounds2raw.py
 ;==============================================================================
 
 ; --- exec ---
@@ -74,6 +78,12 @@ KEY_ESC		equ	$45
 KEY_F1		equ	$50
 KEY_F6		equ	$55
 KEY_F10		equ	$59
+KEY_HELP		equ	$5f
+
+; --- pages, in the order of the HELP key ---
+PG_GAME		equ	0
+PG_SCORE		equ	1
+PG_HELP		equ	2
 
 ; --- rules (tune here) ---
 REACH_FRAMES	equ	40		; frames to reach a lit cell
@@ -118,6 +128,20 @@ NUM_H		equ	7		; lines in a digit
 GL_MINUS		equ	10		; glyph indexes after the digits
 GL_BLANK		equ	11
 
+; --- scoreboard page ---
+SC_ROWS		equ	21		; rows in a table
+SC_Y		equ	56		; first line of the first one
+SC_PITCH		equ	9		; lines from one to the next
+SC_W_CLR		equ	16		; bytes per line to wipe: the inside of the plate
+SC_MAX		equ	999		; the round number stops here
+SC_X_NO		equ	0		; x of the columns from pl_scx: round,
+SC_X_OK		equ	30		; OK,
+SC_X_KO		equ	58		; KO
+SC_X_TOTAL	equ	88		; and TOTAL
+
+; --- help page ---
+HLP_SIZE		equ	231*80		; one hires plane, from screen line 25 down
+
 COL_BLUE		equ	8
 COL_YELLOW	equ	9
 COL_STICK		equ	5		; pink: the arrow under the stick
@@ -160,7 +184,16 @@ pl_retry		equ	74		; .w position that got a KO and will be asked again, -1 = none
 pl_retryn		equ	76		; .w moves to come before it is, -1 = it is the one lit now
 pl_fxch		equ	78		; .l channel of the OK / KO sounds
 pl_refch		equ	82		; .l channel of the whistles and the crowd
-pl_SIZE		equ	86
+pl_scx		equ	86		; .w x of the first digit cell on the scoreboard
+pl_sno		equ	88		; .w rounds completed so far, stops at SC_MAX
+pl_sok		equ	90		; .w OK of the newest of them
+pl_sko		equ	92		; .w and its KO
+pl_kok		equ	94		; .w OK of the one before it
+pl_kko		equ	96		; .w and its KO
+pl_srow		equ	98		; .w next free row of the scoreboard, SC_ROWS = full
+pl_swipe		equ	100		; .w rows still to wipe
+pl_stodo		equ	102		; .w rows still to draw, 0-2
+pl_SIZE		equ	104
 
 ; --- sound channel structure: one for each of the four Paula channels ---
 ch_regs		equ	0		; .l address of its AUDxLC
@@ -257,25 +290,33 @@ start:
 	lea	ch_SIZE(a0),a0
 	dbf	d1,.aud
 
-	; bitplane pointers into copperlist
+	; bitplane pointers into the copperlists
+	move.l	#PLSIZE,d1
 	lea	cop_bpl,a0
 	move.l	#background,d0
 	moveq	#4-1,d2
-.bpl:	move.w	d0,6(a0)
-	swap	d0
-	move.w	d0,2(a0)
-	swap	d0
-	add.l	#PLSIZE,d0
-	addq.l	#8,a0
-	dbf	d2,.bpl
+	bsr	setbpl
+	lea	copscore_bpl,a0
+	move.l	#scoreboard,d0
+	moveq	#4-1,d2
+	bsr	setbpl
+	lea	cophelp_bpl,a0		; its title bar is the one of the game page
+	move.l	#background,d0
+	moveq	#4-1,d2
+	bsr	setbpl
+	move.l	#HLP_SIZE,d1
+	lea	cophelp_txt,a0
+	move.l	#help,d0
+	moveq	#3-1,d2
+	bsr	setbpl
 
 	; mix the seed
 	moveq	#16-1,d7
 .mix:	bsr	random
 	dbf	d7,.mix
 
-	; screen content before display is enabled: only the numbers, nothing is lit (the
-	; stick shows from the first frame)
+	; the game page before it is ever shown: only the numbers, nothing is lit (the
+	; stick shows from the first frame of it)
 	lea	playerA,a5
 	bsr	numbers
 	lea	playerB,a5
@@ -285,7 +326,7 @@ start:
 	move.l	$6c(a0),oldvec
 	move.l	#vblirq,$6c(a0)
 
-	move.l	#copper,COP1LC(a6)
+	move.l	#cophelp,COP1LC(a6)	; page is PG_HELP
 	move.w	d0,COPJMP1(a6)
 	move.w	#$838f,DMACON(a6)	; SET|DMAEN|BPLEN|COPEN|AUD3-AUD0
 	move.w	#$c020,INTENA(a6)	; SET|INTEN|VERTB
@@ -338,6 +379,18 @@ nogfx:
 	moveq	#0,d0
 	rts
 
+; a0 = pointer moves in a copperlist, d0.l = first plane, d1.l = bytes from one plane to
+; the next, d2.w = planes - 1. Keeps d1
+setbpl:
+	move.w	d0,6(a0)
+	swap	d0
+	move.w	d0,2(a0)
+	swap	d0
+	add.l	d1,d0
+	addq.l	#8,a0
+	dbf	d2,setbpl
+	rts
+
 ; supervisor: d0 = VBR
 getvbr:	dc.w	$4e7a,$0801		; movec vbr,d0
 	rte
@@ -355,7 +408,8 @@ waitvb:
 	rts
 
 ;------------------------------------------------------------------------------
-; Level 3 interrupt: keyboard + both players, once per frame
+; Level 3 interrupt: keyboard + both players, once per frame. The players wait while
+; their page is not shown
 ;------------------------------------------------------------------------------
 vblirq:
 	movem.l	d0-d7/a0-a6,-(sp)
@@ -363,30 +417,43 @@ vblirq:
 	btst	#5,INTREQR+1(a6)
 	beq.s	.out
 
+	move.w	page,-(sp)
 	bsr	keyboard
 	bsr	random			; one step per frame: the players' timing shapes the sequence
+	move.w	(sp)+,d0		; HELP shows a page from the next frame on, so the players
+	or.w	page,d0			; also wait in the frame that brings theirs back
+	bne.s	.hidden			; not PG_GAME, before or now
 	lea	playerA,a5
 	bsr	doplayer
 	lea	playerB,a5
 	bsr	doplayer
-	bsr	sounds			; after both players have asked for theirs
+	bra.s	.sound
+.hidden:	lea	playerA,a5		; only the fire buttons: one that is held when the page comes
+	bsr	readstick		; back is not a new press
+	move.w	d1,pl_fire(a5)
+	lea	playerB,a5
+	bsr	readstick
+	move.w	d1,pl_fire(a5)
+.sound:	bsr	sounds			; after both players have asked for theirs
 	; the numbers are below the grids, so they can wait until both grids are done
 	lea	playerA,a5
 	bsr	numbers
 	lea	playerB,a5
 	bsr	numbers
+	bsr	score			; last: nobody sees it late
 
 .out:	move.w	#$0070,INTREQ(a6)
 	move.w	#$0070,INTREQ(a6)
 	movem.l	(sp)+,d0-d7/a0-a6
 	rte
 
-; ESC quits, F1 / F6 stop and start the rounds of Team A / Team B (the same keys as
-; in Kick Off 2), F10 turns the OK sound off and on
+; ESC quits, HELP shows the next page. The others work on the game page only: F1 / F6
+; stop and start the rounds of Team A / Team B (the same keys as in Kick Off 2), F10
+; turns the OK sound off and on
 keyboard:
 	move.b	CIAA_ICR,d0		; read clears flags
 	btst	#3,d0
-	beq.s	.nokey
+	beq	.nokey
 	move.b	CIAA_SDR,d0
 	bset	#6,CIAA_CRA		; SP output = handshake low
 	moveq	#3-1,d2			; >= 85us: wait 3 raster lines
@@ -397,11 +464,32 @@ keyboard:
 	bclr	#6,CIAA_CRA
 	not.b	d0
 	ror.b	#1,d0
-	bmi.s	.nokey			; key up
+	bmi	.nokey			; key up
 	cmp.b	#KEY_ESC,d0
-	bne.s	.f10
+	bne.s	.help
 	move.w	#1,quitflag
-.f10:	cmp.b	#KEY_F10,d0
+	rts
+.help:	cmp.b	#KEY_HELP,d0
+	bne.s	.game
+	move.w	page,d0
+	addq.w	#1,d0
+	cmp.w	#PG_HELP,d0
+	bls.s	.page
+	moveq	#PG_GAME,d0		; after the last one
+.page:	move.w	d0,page
+	add.w	d0,d0
+	add.w	d0,d0
+	lea	coplists(pc),a0
+	move.l	0(a0,d0.w),COP1LC(a6)	; the copper takes it at the start of the next frame
+	tst.w	d0
+	bne.s	.nokey			; not PG_GAME
+	lea	playerA,a5
+	bsr	resume
+	lea	playerB,a5
+	bra	resume
+.game:	tst.w	page
+	bne.s	.nokey			; not PG_GAME
+	cmp.b	#KEY_F10,d0
 	bne.s	.f1
 	eor.w	#1,oksound
 	beq.s	.nokey			; off now
@@ -513,6 +601,7 @@ doplayer:
 	bsr	newtarget
 	bra	show
 .over:	move.w	#RD_OVER,pl_round(a5)
+	bsr	record			; for the scoreboard
 	lea	seq_end,a0		; three whistles
 	move.w	pl_ok(a5),d0		; a round that has played all its moves: is it the best?
 	sub.w	pl_ko(a5),d0
@@ -646,9 +735,13 @@ newtarget:
 	bne.s	.noflash
 	clr.w	pl_flash(a5)
 .noflash:
-	; Allowed on the way: the centre, the position where the stick is now and those
-	; between it and the new one. From the centre there is nothing to add
 	move.w	d3,pl_target(a5)
+	move.w	#1,pl_clean(a5)
+
+; The move to the position d3.w starts now, from where the stick is (pl_stick).
+; Allowed on the way: the centre, the position where the stick is now and those
+; between it and the new one. From the centre there is nothing to add
+startmove:
 	move.w	#1<<CENTRE,d2
 	move.w	pl_stick(a5),d1
 	cmp.w	#CENTRE,d1
@@ -668,7 +761,6 @@ newtarget:
 
 	move.w	#REACH_FRAMES,pl_timer(a5)
 	clr.w	pl_wrong(a5)
-	move.w	#1,pl_clean(a5)
 	move.w	#ST_MOVE,pl_state(a5)
 	rts
 
@@ -678,6 +770,21 @@ onway:	dc.b	0,%00000001,%00000011,%00000111,%00000001,%11000001,%10000001,%00000
 ; The same to the centre: a lever that leaves a diagonal opens one switch first, so
 ; its two halves are in between
 	dc.b	%00000001,%10000011
+
+; The game page is back: the lit move of a round that is running starts over, because
+; the stick can be anywhere by now. pl_clean stays, so an OK or a KO that it has
+; already scored is not scored again, and it is still the same move of the round
+resume:
+	cmp.w	#RD_RUN,pl_round(a5)
+	bne.s	.rts
+	tst.w	pl_state(a5)
+	beq.s	.rts			; ST_PAUSE: nothing is lit, the wait just goes on
+	bsr	readstick
+	move.w	d0,pl_stick(a5)
+	move.w	pl_target(a5),d3
+	bsr	startmove
+	addq.w	#1,pl_timer(a5)		; the page shows from the next frame: all of them are seen
+.rts:	rts
 
 ; a new round from zero: a random pause, then the first one lights up. pl_last and
 ; pl_fire stay as they are
@@ -989,15 +1096,22 @@ numbers:
 ; background, a4 = 0 to set the pixels of the digits and clear those around them, -1 for
 ; the opposite, d6.w = x of the first cell from pl_numx, d7.w = number of cells
 drawnum:
+	lea	background,a1
+	add.l	d1,a1
+	move.w	pl_numx(a5),d2
+	add.w	d6,d2
+; The same anywhere: a1 = first line in the plane, d2.w = x of the first cell, d0 / d7 / a4
+; as above. Trashes d0-d7 and a0-a3
+drawcells:
 	moveq	#0,d3
 	tst.w	d0
 	bpl.s	.pos
 	neg.w	d0
 	moveq	#1,d3			; minus sign wanted
 .pos:	lea	numbuf+NUM_CELLS,a0
-	moveq	#NUM_CELLS-1,d2
+	moveq	#NUM_CELLS-1,d1
 .blank:	move.b	#GL_BLANK,-(a0)
-	dbf	d2,.blank
+	dbf	d1,.blank
 	addq.l	#NUM_CELLS,a0
 	cmp.w	#NO_BEST,d0
 	beq.s	.nosign			; nothing to show
@@ -1012,11 +1126,6 @@ drawnum:
 	beq.s	.nosign
 	move.b	#GL_MINUS,-(a0)
 .nosign:
-
-	lea	background,a1
-	add.l	d1,a1
-	move.w	pl_numx(a5),d2
-	add.w	d6,d2
 	lea	numbuf+NUM_CELLS,a0
 	sub.w	d7,a0			; the last d7 characters
 	move.w	d7,d3
@@ -1052,10 +1161,129 @@ drawnum:
 	rts
 
 ;------------------------------------------------------------------------------
+; Scoreboard
+;------------------------------------------------------------------------------
+; a5 = player: its round has played all its moves. When the table is full the last
+; round moves to the top, the new one goes under it and the others go. Nothing is
+; drawn here, see `score`
+record:
+	move.w	pl_sok(a5),pl_kok(a5)
+	move.w	pl_sko(a5),pl_kko(a5)
+	move.w	pl_ok(a5),pl_sok(a5)
+	move.w	pl_ko(a5),pl_sko(a5)
+	cmp.w	#SC_MAX,pl_sno(a5)
+	bhs.s	.max
+	addq.w	#1,pl_sno(a5)
+.max:	move.w	#1,pl_stodo(a5)
+	cmp.w	#SC_ROWS,pl_srow(a5)
+	bne.s	.rts
+	move.w	#SC_ROWS,pl_swipe(a5)
+	clr.w	pl_srow(a5)
+	move.w	#2,pl_stodo(a5)
+.rts:	rts
+
+; Once per frame, on any page: wipes or draws one row at most, of Team A first. A whole
+; table would take more than 2 frames, and an interrupt that long loses frames: the
+; other side may still be playing
+score:
+	lea	playerA,a5
+	move.w	pl_swipe(a5),d0
+	or.w	pl_stodo(a5),d0
+	bne.s	.job
+	lea	playerB,a5
+	move.w	pl_swipe(a5),d0
+	or.w	pl_stodo(a5),d0
+	beq	.rts
+.job:	move.w	pl_swipe(a5),d0
+	beq.s	.draw
+
+	; wipe one row, from the last one up: plane 0 set and the others clear is the dark
+	; green of the plate. Bytes, because the first one is at an odd address
+	subq.w	#1,d0
+	move.w	d0,pl_swipe(a5)
+	mulu	#SC_PITCH*SCR_W,d0
+	lea	scoreboard+SC_Y*SCR_W,a1
+	add.l	d0,a1
+	move.w	pl_scx(a5),d0
+	lsr.w	#3,d0
+	adda.w	d0,a1
+	moveq	#-1,d0
+	moveq	#4-1,d3
+.plane:	move.l	a1,a0
+	moveq	#NUM_H-1,d2
+.line:	moveq	#SC_W_CLR-1,d1
+.byte:	move.b	d0,(a0)+
+	dbf	d1,.byte
+	lea	SCR_W-SC_W_CLR(a0),a0
+	dbf	d2,.line
+	lea	PLSIZE(a1),a1
+	moveq	#0,d0
+	dbf	d3,.plane
+	rts
+
+	; draw one row: the newest round, or first the one before it when it moves to the top
+.draw:	move.w	pl_sno(a5),sc_no
+	move.w	pl_sok(a5),sc_ok
+	move.w	pl_sko(a5),sc_ko
+	cmp.w	#2,pl_stodo(a5)
+	bne.s	.row
+	subq.w	#1,sc_no
+	move.w	pl_kok(a5),sc_ok
+	move.w	pl_kko(a5),sc_ko
+
+	; the colours are made as in `numbers`: round grey, OK white, KO black, TOTAL yellow
+	; for Team A and blue for Team B
+.row:	sub.l	a4,a4			; set pixels
+	move.w	sc_no,d0
+	move.l	#PLSIZE,d1
+	moveq	#SC_X_NO,d2
+	bsr.s	.num3
+	move.w	sc_no,d0
+	move.l	#PLSIZE*2,d1
+	moveq	#SC_X_NO,d2
+	bsr.s	.num3
+	move.w	sc_ok,d0
+	move.l	#PLSIZE,d1
+	moveq	#SC_X_OK,d2
+	bsr.s	.num3
+	move.l	#PLSIZE*3,d1
+	bsr.s	.total
+	move.w	#-1,a4			; clear pixels (it is a long -1)
+	move.w	sc_ko,d0
+	moveq	#0,d1
+	moveq	#SC_X_KO,d2
+	bsr.s	.num3
+	cmp.w	#COL_BLUE,pl_unlit(a5)
+	bne.s	.done
+	moveq	#0,d1			; Team B: TOTAL blue
+	bsr.s	.total
+.done:	addq.w	#1,pl_srow(a5)
+	subq.w	#1,pl_stodo(a5)
+.rts:	rts
+
+.total:	move.w	sc_ok,d0
+	sub.w	sc_ko,d0
+	moveq	#SC_X_TOTAL,d2
+	moveq	#4,d7			; one more for the minus sign
+	bra.s	.num
+.num3:	moveq	#3,d7
+; d0.w = value, d1.l = offset of the plane, d2.w = x from pl_scx, d7.w = cells
+.num:	lea	scoreboard+SC_Y*SCR_W,a1
+	add.l	d1,a1
+	move.w	pl_srow(a5),d1
+	mulu	#SC_PITCH*SCR_W,d1
+	add.l	d1,a1
+	add.w	pl_scx(a5),d2
+	bra	drawcells
+
+;------------------------------------------------------------------------------
 ; data
 ;------------------------------------------------------------------------------
 gfxname:	dc.b	"graphics.library",0
 	even
+
+; the copperlist of each page (PG_xxx)
+coplists:	dc.l	copper,copscore,cophelp
 
 ; byte offset of each direction's cell inside the grid (row*16*SCR_W+col*2)
 celloffs:
@@ -1134,6 +1362,9 @@ playerA:
 	dc.w	NO_BEST
 	dc.w	-1,0			; pl_retry, pl_retryn: no KO to ask again
 	dc.l	chan0,chan3		; pl_fxch, pl_refch: both on the left speaker
+	dc.w	30			; pl_scx
+	dc.w	0,0,0,0,0		; pl_sno to pl_kko: no rounds yet
+	dc.w	0,0,0			; pl_srow, pl_swipe, pl_stodo
 playerB:
 	dc.w	JOY0DAT,6,10
 	dc.w	GRID_Y_B*SCR_W+(213>>4)*2,213&15,238
@@ -1149,6 +1380,9 @@ playerB:
 	dc.w	NO_BEST
 	dc.w	-1,0			; pl_retry, pl_retryn: no KO to ask again
 	dc.l	chan1,chan2		; both on the right speaker
+	dc.w	175
+	dc.w	0,0,0,0,0
+	dc.w	0,0,0
 
 ; Paula channels 0 and 3 are the left speaker, 1 and 2 the right one
 chan0:	dc.l	CUSTOM+AUD0LC+0*AUD_STEP
@@ -1177,6 +1411,11 @@ oldvec:		dc.l	0
 olddma:		dc.w	0
 oldint:		dc.w	0
 quitflag:		dc.w	0
+pageno:		dc.w	PG_HELP			; the one shown, PG_xxx
+page		equ	pageno			; (as a label, vasm warns that it is also a directive)
+sc_no:		dc.w	0			; the row that `score` is drawing: round number,
+sc_ok:		dc.w	0			; OK
+sc_ko:		dc.w	0			; and KO
 oksound:		dc.w	1			; 0 = F10 turned the OK sound off
 numbuf:		ds.b	NUM_CELLS+1
 wanted:		ds.b	9+1
@@ -1185,7 +1424,9 @@ wantarr:		ds.b	9+1
 
 ;------------------------------------------------------------------------------
 	section	copper,data_c
-copper:
+; What all the lists start with: lowres, 4 planes, the palette and the pointers of the
+; planes (setbpl fills them in). \1 = label of the pointers
+COPTOP	macro
 	dc.w	$0100,$4200
 	dc.w	$0102,$0000
 	dc.w	$0104,$0000
@@ -1199,14 +1440,48 @@ copper:
 	dc.w	$0092,$0038
 	dc.w	$0094,$00d0
 	include	"palette.i"
-cop_bpl:
+\1:
 	dc.w	$00e0,$0000,$00e2,$0000
 	dc.w	$00e4,$0000,$00e6,$0000
 	dc.w	$00e8,$0000,$00ea,$0000
 	dc.w	$00ec,$0000,$00ee,$0000
+	endm
+
+; the game page
+copper:
+	COPTOP	cop_bpl
 	; 16 colours are not enough for the whole screen: below the title bar 13 and 14
 	; change to those of the OK and KO flashes (palette2.i has the WAIT too)
 	include	"palette2.i"
+	dc.w	$ffff,$fffe
+
+; the scoreboard
+copscore:
+	COPTOP	copscore_bpl
+	include	"palette2.i"
+	dc.w	$ffff,$fffe
+
+; the help: the title bar of the game page (lines 0-23), then hires text. The colours of
+; the text are 2 + plane 1 + 4 * plane 3: green background, white, yellow, pink. Plane 2 is
+; only there to add the 2, all its pixels are set: so the background of the text is not
+; colour 0, which is also the border and has to stay black. It is one line of data,
+; shown again and again by its modulo
+cophelp:
+	COPTOP	cophelp_bpl
+	dc.w	$4407,$fffe
+	dc.w	$0100,$0200		; planes off: line 24 stays blank, time for all the rest
+	dc.w	$0092,$003c
+	dc.w	$0094,$00d4
+	dc.w	$010a,$ffb0		; BPL2MOD (plane 2) = -80: back to the start of the line
+	dc.w	$0184,$0060		; colour 3 is already white
+	dc.w	$018c,$0ff0
+	dc.w	$018e,$0e88
+cophelp_txt:				; planes 1, 3, 2: the order they have in help.raw
+	dc.w	$00e0,$0000,$00e2,$0000
+	dc.w	$00e8,$0000,$00ea,$0000
+	dc.w	$00e4,$0000,$00e6,$0000
+	dc.w	$4507,$fffe
+	dc.w	$0100,$b200		; hires, 3 planes
 	dc.w	$ffff,$fffe
 
 ;------------------------------------------------------------------------------
@@ -1219,3 +1494,14 @@ silence:	dc.w	0			; the one word that idle channels loop
 	section	gfx,data_c
 background:
 	incbin	"background.raw"
+
+;------------------------------------------------------------------------------
+	section	scoregfx,data_c
+scoreboard:
+	incbin	"scoreboard.raw"
+
+;------------------------------------------------------------------------------
+	section	helpgfx,data_c
+; plane 1, plane 3 (HLP_SIZE each), then the one line of plane 2
+help:
+	incbin	"help.raw"
