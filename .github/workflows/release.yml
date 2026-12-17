@@ -12,9 +12,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cp build/ko2training.zip "AMIGA_ko2training_${GITHUB_REF_NAME}.zip"
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: AMIGA_ko2training_${{ github.ref_name }}.zip
           fail_on_unmatched_files: true
